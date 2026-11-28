@@ -364,6 +364,7 @@ export default function App() {
   const [licenseStatus, setLicenseStatus] = useState<PublicLicenseStatusResponse | null>(() =>
     readCachedLicenseStatus()
   );
+  const [licenseCloudNotice, setLicenseCloudNotice] = useState<string | null>(null);
   const [isLoadingLicense, setIsLoadingLicense] = useState(true);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -472,10 +473,11 @@ export default function App() {
   const refreshLicenseStatus = async () => {
     setIsLoadingLicense(true);
     try {
-      const { status } = await fetchMachineLicenseStatus();
+      const { status, offlineFallback, offlineError } = await fetchMachineLicenseStatus();
       setLicenseStatus(status);
-    } catch {
-      // Keep cached status if offline
+      setLicenseCloudNotice(offlineFallback ? offlineError || 'Cloud sync unavailable.' : null);
+    } catch (err: any) {
+      setLicenseCloudNotice(err?.message || 'Cloud sync unavailable.');
     } finally {
       setIsLoadingLicense(false);
     }
@@ -2154,8 +2156,14 @@ export default function App() {
             <LicensingView
               licenseStatus={licenseStatus}
               isLoadingStatus={isLoadingLicense}
+              cloudSyncNotice={licenseCloudNotice}
               onRefreshStatus={refreshLicenseStatus}
-              onStatusUpdated={(next) => setLicenseStatus(next)}
+              onStatusUpdated={(next) => {
+                setLicenseStatus(next);
+                if (!next.reason.includes('(Offline cache')) {
+                  setLicenseCloudNotice(null);
+                }
+              }}
               onReturnToStudio={() => setActiveTab('studio')}
             />
           )}

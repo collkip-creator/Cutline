@@ -38,7 +38,7 @@ export function getCloudAppUrl(): string {
     // ignore storage access issues
   }
   const envUrl = String(import.meta.env.VITE_CLOUD_APP_URL || '').trim().replace(/\/+$/, '');
-  return envUrl || DEFAULT_DEV_APP_URL;
+  return envUrl || DEFAULT_SHARED_APP_URL;
 }
 
 export function setCloudAppUrl(url: string): string {
@@ -76,7 +76,9 @@ export function socialApiUrl(path: string): string {
 }
 
 export async function socialApiFetch(path: string, init?: RequestInit): Promise<Response> {
-  const target = socialApiUrl(path);
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  const currentBase = isTauriRuntime ? getCloudAppUrl() : '';
+  const target = isTauriRuntime ? `${currentBase}${normalized}` : normalized;
   const headers = new Headers(init?.headers || undefined);
   if (!headers.has('Accept')) {
     headers.set('Accept', 'application/json');
@@ -90,13 +92,43 @@ export async function socialApiFetch(path: string, init?: RequestInit): Promise<
     headers,
     credentials: init?.credentials ?? (isTauriRuntime ? 'omit' : 'same-origin'),
   };
+
   try {
-    return await fetch(target, requestInit);
+    const res = await fetch(target, requestInit);
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    // If Tauri hit private ais-dev URL and got redirected to an HTML sign-in gate, retry public Shared URL
+    if (
+      isTauriRuntime &&
+      currentBase !== DEFAULT_SHARED_APP_URL &&
+      ct.includes('text/html') &&
+      normalized.startsWith('/api/')
+    ) {
+      try {
+        const fallbackRes = await fetch(`${DEFAULT_SHARED_APP_URL}${normalized}`, requestInit);
+        if (!(fallbackRes.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
+          setCloudAppUrl(DEFAULT_SHARED_APP_URL);
+          return fallbackRes;
+        }
+      } catch {
+        // Fall through to return original response
+      }
+    }
+    return res;
   } catch (err) {
+    // If Tauri was pointed at private ais-dev URL (which fails CORS on auth proxy), auto-retry public Shared URL
+    if (isTauriRuntime && currentBase !== DEFAULT_SHARED_APP_URL) {
+      try {
+        const fallbackRes = await fetch(`${DEFAULT_SHARED_APP_URL}${normalized}`, requestInit);
+        setCloudAppUrl(DEFAULT_SHARED_APP_URL);
+        return fallbackRes;
+      } catch {
+        // Fall through to report clear error
+      }
+    }
     const msg = err instanceof Error ? err.message : String(err || 'Network error');
     if (isTauriRuntime) {
       throw new Error(
-        `Could not reach Cutline Cloud backend (${getCloudAppUrl()}): ${msg}. Verify the Cloud App URL in Social Accounts settings.`
+        `Could not reach Cutline Cloud backend (${currentBase}): ${msg}. Check your internet connection or switch to the Public Shared URL in License & Machine / Social Accounts settings.`
       );
     }
     throw new Error(`Request to ${path} failed (${msg}).`);

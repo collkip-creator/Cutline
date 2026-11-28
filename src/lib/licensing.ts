@@ -172,48 +172,262 @@ async function mirrorStatusToFirestoreIfSignedIn(
   }
 }
 
-export async function fetchMachineLicenseStatus(): Promise<{
-  identity: MachineIdentity;
-  status: PublicLicenseStatusResponse;
-}> {
-  const identity = await getMachineIdentity();
-  const res = await socialApiFetch('/api/license/status', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+function buildOfflineFallbackStatus(
+  identity: MachineIdentity,
+  cached: PublicLicenseStatusResponse | null,
+  reasonMessage: string
+): PublicLicenseStatusResponse {
+  const nowIso = new Date().toISOString();
+  const baseConfig = cached?.config || {
+    freeLaunchEnabled: true,
+    freeLaunchKeyInvalidated: false,
+    invalidatedAtIso: null,
+    invalidatedReason: null,
+    freeLaunchKeyHint: 'CUTLINE-FREE-2026',
+    priceKes: 500,
+    tierPricesKes: { weekly: 150, monthly: 500, yearly: 5000 },
+    plans: [
+      {
+        tier: 'weekly',
+        label: '1 Week Pass',
+        durationDays: 7,
+        priceKes: 150,
+        description: '7 days · 1 machine · Card or M-Pesa',
+      },
+      {
+        tier: 'monthly',
+        label: '1 Month Pass',
+        durationDays: 30,
+        priceKes: 500,
+        description: '30 days · 1 machine · Card or M-Pesa',
+      },
+      {
+        tier: 'yearly',
+        label: '1 Year Pass',
+        durationDays: 365,
+        priceKes: 5000,
+        description: '365 days · 1 machine · Best value',
+      },
+    ],
+    currency: 'KES',
+    paystackMode: 'live' as const,
+  };
+
+  if (cached && cached.machine.machineId === identity.machineId) {
+    let status = cached.machine.status;
+    let licensed = cached.licensed;
+    let reason = cached.reason;
+    const expIso = cached.machine.expiresAtIso;
+    if (status === 'active' && expIso && Date.now() > Date.parse(expIso)) {
+      status = 'expired';
+      licensed = false;
+      reason = `Your license expired on ${new Date(expIso).toLocaleDateString()}.`;
+    }
+    const isRevoked = status === 'revoked';
+    const isExpiredFallback = status === 'expired' || status === 'invalidated_key';
+    return {
+      ...cached,
+      licensed,
+      reason: `${reason} (Offline cache · ${reasonMessage})`,
+      machine: {
+        ...cached.machine,
+        status,
+        lastSeenAtIso: nowIso,
+      },
+      entitlements:
+        status === 'active'
+          ? {
+              tier: 'premium',
+              isFreeLaunchPremium: cached.machine.planType === 'free_launch',
+              canImport: true,
+              canExport: true,
+              maxExportQuality: '1080p',
+              allowStreamCopy: true,
+              canAiAnalyze: true,
+              upgradeMessage: null,
+            }
+          : isRevoked
+            ? {
+                tier: 'revoked',
+                isFreeLaunchPremium: false,
+                canImport: false,
+                canExport: false,
+                maxExportQuality: '360p',
+                allowStreamCopy: false,
+                canAiAnalyze: false,
+                upgradeMessage: 'This machine installation has been revoked.',
+              }
+            : isExpiredFallback || baseConfig.freeLaunchKeyInvalidated
+              ? {
+                  tier: 'expired_free',
+                  isFreeLaunchPremium: false,
+                  canImport: false,
+                  canExport: true,
+                  maxExportQuality: '360p',
+                  allowStreamCopy: false,
+                  canAiAnalyze: false,
+                  upgradeMessage:
+                    'Your license has expired or free launch ended. Only 360p clipping on existing videos is enabled until you upgrade.',
+                }
+              : {
+                  tier: 'pending_key',
+                  isFreeLaunchPremium: false,
+                  canImport: false,
+                  canExport: false,
+                  maxExportQuality: '360p',
+                  allowStreamCopy: false,
+                  canAiAnalyze: false,
+                  upgradeMessage:
+                    'Enter the Free Launch Key or purchase a single-machine pass to unlock all features.',
+                },
+    };
+  }
+
+  return {
+    licensed: false,
+    reason: `Local desktop machine registered (${identity.machineId}). Cloud sync unavailable: ${reasonMessage}`,
+    machine: {
       machineId: identity.machineId,
       machineLabel: identity.machineLabel,
       platform: identity.platform,
       appVersion: identity.appVersion,
+      activeLicenseKey: null,
+      planType: null,
+      licenseTier: null,
+      expiresAtIso: null,
+      status: 'pending_key',
+      installedAtIso: nowIso,
+      lastSeenAtIso: nowIso,
+      activationCount: 0,
       ownerUid: auth.currentUser?.uid || null,
-    }),
-  });
-  const status = await readJsonResponse<PublicLicenseStatusResponse>(res);
-  saveCachedLicenseStatus(status);
-  void mirrorStatusToFirestoreIfSignedIn(identity, status);
-  return { identity, status };
+    },
+    entitlements: {
+      tier: 'pending_key',
+      isFreeLaunchPremium: false,
+      canImport: false,
+      canExport: false,
+      maxExportQuality: '360p',
+      allowStreamCopy: false,
+      canAiAnalyze: false,
+      upgradeMessage:
+        'Enter the Free Launch Key to unlock all premium features, or connect to Cutline Cloud to purchase/verify a single-machine pass.',
+    },
+    summary: cached?.summary || {
+      totalMachines: 1,
+      activeMachines: 0,
+      freeKeyMachines: 0,
+      paidMachines: 0,
+      expiredMachines: 0,
+      invalidatedMachines: 0,
+      pendingMachines: 1,
+      totalPaidKeysIssued: 0,
+      freeLaunchActive: !baseConfig.freeLaunchKeyInvalidated,
+      freeLaunchInvalidated: baseConfig.freeLaunchKeyInvalidated,
+    },
+    config: baseConfig,
+  };
+}
+
+export async function fetchMachineLicenseStatus(): Promise<{
+  identity: MachineIdentity;
+  status: PublicLicenseStatusResponse;
+  offlineFallback?: boolean;
+  offlineError?: string;
+}> {
+  const identity = await getMachineIdentity();
+  try {
+    const res = await socialApiFetch('/api/license/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        machineId: identity.machineId,
+        machineLabel: identity.machineLabel,
+        platform: identity.platform,
+        appVersion: identity.appVersion,
+        ownerUid: auth.currentUser?.uid || null,
+      }),
+    });
+    const status = await readJsonResponse<PublicLicenseStatusResponse>(res);
+    saveCachedLicenseStatus(status);
+    void mirrorStatusToFirestoreIfSignedIn(identity, status);
+    return { identity, status, offlineFallback: false };
+  } catch (err: any) {
+    const errMsg = err?.message || 'Unable to reach Cutline Cloud backend.';
+    const fallback = buildOfflineFallbackStatus(identity, readCachedLicenseStatus(), errMsg);
+    saveCachedLicenseStatus(fallback);
+    return {
+      identity,
+      status: fallback,
+      offlineFallback: true,
+      offlineError: errMsg,
+    };
+  }
 }
 
 export async function activateMachineLicenseKey(
   licenseKey: string
 ): Promise<PublicLicenseStatusResponse> {
   const identity = await getMachineIdentity();
-  const res = await socialApiFetch('/api/license/activate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      machineId: identity.machineId,
-      machineLabel: identity.machineLabel,
-      platform: identity.platform,
-      appVersion: identity.appVersion,
-      ownerUid: auth.currentUser?.uid || null,
-      licenseKey: licenseKey.trim(),
-    }),
-  });
-  const status = await readJsonResponse<PublicLicenseStatusResponse>(res);
-  saveCachedLicenseStatus(status);
-  await mirrorStatusToFirestoreIfSignedIn(identity, status);
-  return status;
+  const normalized = licenseKey.trim().toUpperCase();
+  try {
+    const res = await socialApiFetch('/api/license/activate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        machineId: identity.machineId,
+        machineLabel: identity.machineLabel,
+        platform: identity.platform,
+        appVersion: identity.appVersion,
+        ownerUid: auth.currentUser?.uid || null,
+        licenseKey: licenseKey.trim(),
+      }),
+    });
+    const status = await readJsonResponse<PublicLicenseStatusResponse>(res);
+    saveCachedLicenseStatus(status);
+    await mirrorStatusToFirestoreIfSignedIn(identity, status);
+    return status;
+  } catch (err: any) {
+    const cached = readCachedLicenseStatus();
+    const expectedFreeKey = (cached?.config.freeLaunchKeyHint || 'CUTLINE-FREE-2026').toUpperCase();
+    if (
+      isTauriRuntime &&
+      normalized === expectedFreeKey &&
+      !cached?.config.freeLaunchKeyInvalidated &&
+      /Could not reach Cutline Cloud|Failed to fetch|HTML sign-in|HTML shell/i.test(
+        String(err?.message || '')
+      )
+    ) {
+      const base = buildOfflineFallbackStatus(identity, cached, 'Offline Free Launch activation');
+      const localActive: PublicLicenseStatusResponse = {
+        ...base,
+        licensed: true,
+        reason: `Active on Free Launch Key (${expectedFreeKey}, local desktop mode).`,
+        machine: {
+          ...base.machine,
+          activeLicenseKey: expectedFreeKey,
+          planType: 'free_launch',
+          licenseTier: 'free_launch',
+          expiresAtIso: null,
+          status: 'active',
+          activationCount: (base.machine.activationCount || 0) + 1,
+          lastSeenAtIso: new Date().toISOString(),
+        },
+        entitlements: {
+          tier: 'premium',
+          isFreeLaunchPremium: true,
+          canImport: true,
+          canExport: true,
+          maxExportQuality: '1080p',
+          allowStreamCopy: true,
+          canAiAnalyze: true,
+          upgradeMessage: null,
+        },
+      };
+      saveCachedLicenseStatus(localActive);
+      return localActive;
+    }
+    throw err;
+  }
 }
 
 export async function initializePaystackPurchase(params: {

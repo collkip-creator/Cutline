@@ -508,9 +508,16 @@ export const SocialAccountsCard: React.FC<SocialAccountsCardProps> = ({
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="font-semibold text-slate-200">
-                Cloud Auth & Social OAuth Backend URL
+                Cloud Auth, Licensing &amp; Social OAuth Backend URL
               </label>
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSaveCloudUrl(DEFAULT_SHARED_APP_URL)}
+                  className="px-2 py-0.5 text-[11px] bg-blue-600/80 hover:bg-blue-500 text-white rounded"
+                >
+                  Use Shared URL (Recommended)
+                </button>
                 <button
                   type="button"
                   onClick={() => handleSaveCloudUrl(DEFAULT_DEV_APP_URL)}
@@ -518,15 +525,11 @@ export const SocialAccountsCard: React.FC<SocialAccountsCardProps> = ({
                 >
                   Use Dev URL
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleSaveCloudUrl(DEFAULT_SHARED_APP_URL)}
-                  className="px-2 py-0.5 text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 rounded"
-                >
-                  Use Shared URL
-                </button>
               </div>
             </div>
+            <p className="text-[11px] text-slate-400">
+              Installed desktop apps should use the public Shared URL (<span className="font-mono">ais-pre</span>); the Dev URL (<span className="font-mono">ais-dev</span>) requires browser AI Studio cookies.
+            </p>
             <div className="flex gap-2">
               <input
                 type="url"

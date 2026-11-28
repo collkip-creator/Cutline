@@ -20,6 +20,13 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  DEFAULT_DEV_APP_URL,
+  DEFAULT_SHARED_APP_URL,
+  getCloudAppUrl,
+  isTauriRuntime,
+  setCloudAppUrl,
+} from '../lib/api';
+import {
   LICENSE_ADMIN_EMAIL,
   classifyFirebaseAuthError,
   isVerifiedLicenseAdmin,
@@ -50,6 +57,7 @@ import type {
 interface LicensingViewProps {
   licenseStatus: PublicLicenseStatusResponse | null;
   isLoadingStatus: boolean;
+  cloudSyncNotice?: string | null;
   onRefreshStatus: () => Promise<void>;
   onStatusUpdated: (next: PublicLicenseStatusResponse) => void;
   onReturnToStudio?: () => void;
@@ -90,6 +98,7 @@ function formatTierName(tier: string | null | undefined): string {
 export const LicensingView: React.FC<LicensingViewProps> = ({
   licenseStatus,
   isLoadingStatus,
+  cloudSyncNotice,
   onRefreshStatus,
   onStatusUpdated,
   onReturnToStudio,
@@ -125,8 +134,17 @@ export const LicensingView: React.FC<LicensingViewProps> = ({
   const [machineFilter, setMachineFilter] = useState('');
   const [feedback, setFeedback] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [cloudUrlInput, setCloudUrlInput] = useState(() => getCloudAppUrl());
+  const [showCloudHostConfig, setShowCloudHostConfig] = useState(() => Boolean(cloudSyncNotice));
 
   const isAdmin = isVerifiedLicenseAdmin(firebaseUser);
+
+  useEffect(() => {
+    if (cloudSyncNotice) {
+      setShowCloudHostConfig(true);
+      setCloudUrlInput(getCloudAppUrl());
+    }
+  }, [cloudSyncNotice]);
 
   useEffect(() => {
     const unsub = subscribeAuthUser((u) => {
@@ -204,6 +222,16 @@ export const LicensingView: React.FC<LicensingViewProps> = ({
     } catch {
       // Ignore clipboard failures
     }
+  };
+
+  const handleApplyCloudHost = async (nextUrl: string) => {
+    const updated = setCloudAppUrl(nextUrl);
+    setCloudUrlInput(updated);
+    setFeedback({
+      kind: 'info',
+      text: `Cloud backend URL set to ${updated}. Reconnecting...`,
+    });
+    await onRefreshStatus();
   };
 
   const handleActivateSubmit = async (e: React.FormEvent) => {
@@ -531,6 +559,96 @@ export const LicensingView: React.FC<LicensingViewProps> = ({
           </div>
         </div>
       </div>
+
+      {(isTauriRuntime || cloudSyncNotice) && (
+        <div
+          className={`rounded-lg border p-4 space-y-3 text-xs ${
+            cloudSyncNotice
+              ? 'bg-amber-950/30 border-amber-500/40 text-amber-100'
+              : 'bg-[#111724] border-slate-800/90 text-slate-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="font-semibold flex items-center gap-2">
+                <AlertTriangle
+                  className={`w-3.5 h-3.5 ${cloudSyncNotice ? 'text-amber-300' : 'text-blue-400'}`}
+                />
+                {cloudSyncNotice
+                  ? 'Desktop Offline / Local License Mode Active'
+                  : 'Cutline Cloud Licensing Backend'}
+              </div>
+              <p className="text-[11px] text-slate-300">
+                {cloudSyncNotice
+                  ? `${cloudSyncNotice} Installed desktop builds must point to the public Shared App URL (ais-pre), not the browser-authenticated dev preview (ais-dev).`
+                  : `Connected host: ${getCloudAppUrl()}`}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {getCloudAppUrl() !== DEFAULT_SHARED_APP_URL && (
+                <button
+                  type="button"
+                  disabled={isLoadingStatus}
+                  onClick={() => void handleApplyCloudHost(DEFAULT_SHARED_APP_URL)}
+                  className="px-2.5 py-1.5 text-[11px] font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded"
+                >
+                  Use Shared URL (Recommended)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowCloudHostConfig((v) => !v)}
+                className="px-2.5 py-1.5 text-[11px] font-medium bg-[#0B0F17] hover:bg-slate-800 border border-slate-700 text-slate-200 rounded"
+              >
+                {showCloudHostConfig ? 'Hide Host Settings' : 'Configure Host'}
+              </button>
+            </div>
+          </div>
+
+          {showCloudHostConfig && (
+            <div className="pt-2.5 border-t border-slate-800/80 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-300">
+                  Cloud App URL for Licensing &amp; Paystack Checkout
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleApplyCloudHost(DEFAULT_SHARED_APP_URL)}
+                    className="px-2 py-0.5 text-[11px] bg-blue-600/80 hover:bg-blue-500 text-white rounded"
+                  >
+                    Use Shared URL (Recommended)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleApplyCloudHost(DEFAULT_DEV_APP_URL)}
+                    className="px-2 py-0.5 text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-300 rounded"
+                  >
+                    Use Dev URL
+                  </button>
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="url"
+                  value={cloudUrlInput}
+                  onChange={(e) => setCloudUrlInput(e.target.value)}
+                  placeholder={DEFAULT_SHARED_APP_URL}
+                  className="flex-1 bg-[#0B0F17] border border-slate-700 focus:border-blue-500 rounded px-2.5 py-1.5 font-mono text-[11px] text-slate-100 outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={isLoadingStatus}
+                  onClick={() => void handleApplyCloudHost(cloudUrlInput)}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-100 rounded font-medium text-[11px]"
+                >
+                  Save &amp; Reconnect
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {feedback && (
         <div
