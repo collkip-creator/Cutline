@@ -14,6 +14,7 @@ import type {
   AspectRatio,
   ClipCandidate,
   EncodeMode,
+  ExportQuality,
   ExportResult,
   ProjectRecord,
   PublishChannelConfig,
@@ -52,6 +53,7 @@ interface SharePublishModalProps {
   project: ProjectRecord;
   aspectRatio: AspectRatio;
   encodeMode: EncodeMode;
+  exportQuality?: ExportQuality;
   burnCaptions: boolean;
   lastExport: ExportResult | null;
   channels: PublishChannelConfig[];
@@ -66,6 +68,7 @@ export const SharePublishModal: React.FC<SharePublishModalProps> = ({
   project,
   aspectRatio,
   encodeMode,
+  exportQuality = '1080p',
   burnCaptions,
   lastExport,
   channels,
@@ -141,7 +144,8 @@ export const SharePublishModal: React.FC<SharePublishModalProps> = ({
     if (
       lastExport &&
       lastExport.clip_id === clip.id &&
-      lastExport.aspect_ratio === aspectRatio
+      lastExport.aspect_ratio === aspectRatio &&
+      (!lastExport.export_quality || lastExport.export_quality === exportQuality)
     ) {
       return lastExport;
     }
@@ -151,6 +155,7 @@ export const SharePublishModal: React.FC<SharePublishModalProps> = ({
       clip,
       aspectRatio,
       encodeMode,
+      exportQuality,
       includeSrt: true,
       burnCaptions,
       onProjectRecovered: (recovered) => {

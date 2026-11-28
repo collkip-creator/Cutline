@@ -2,6 +2,7 @@ import type {
   AspectRatio,
   ClipCandidate,
   EncodeMode,
+  ExportQuality,
   ExportResult,
   ProjectRecord,
 } from '../types';
@@ -76,13 +77,26 @@ export function socialApiUrl(path: string): string {
 
 export async function socialApiFetch(path: string, init?: RequestInit): Promise<Response> {
   const target = socialApiUrl(path);
+  const headers = new Headers(init?.headers || undefined);
+  if (!headers.has('Accept')) {
+    headers.set('Accept', 'application/json');
+  }
+  const machineId = getOrCreateMachineIdHeaderSync();
+  if (machineId && !headers.has('X-Cutline-Machine-Id')) {
+    headers.set('X-Cutline-Machine-Id', machineId);
+  }
+  const requestInit: RequestInit = {
+    ...init,
+    headers,
+    credentials: init?.credentials ?? (isTauriRuntime ? 'omit' : 'same-origin'),
+  };
   try {
-    return await fetch(target, init);
+    return await fetch(target, requestInit);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err || 'Network error');
     if (isTauriRuntime) {
       throw new Error(
-        `Could not reach Cutline Cloud OAuth backend (${getCloudAppUrl()}): ${msg}. Verify the Cloud App URL in Social Accounts settings.`
+        `Could not reach Cutline Cloud backend (${getCloudAppUrl()}): ${msg}. Verify the Cloud App URL in Social Accounts settings.`
       );
     }
     throw new Error(`Request to ${path} failed (${msg}).`);
@@ -144,16 +158,40 @@ export async function checkSidecarHealth(timeoutMs = 2500): Promise<boolean> {
   }
 }
 
+export function getOrCreateMachineIdHeaderSync(): string {
+  try {
+    if (typeof localStorage === 'undefined') return '';
+    let machineId = localStorage.getItem('cutline_machine_id')?.trim() || '';
+    if (!machineId && !isTauriRuntime) {
+      const rand =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase()
+          : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`.toUpperCase();
+      machineId = `WEB-${rand}`;
+      localStorage.setItem('cutline_machine_id', machineId);
+    }
+    return machineId;
+  } catch {
+    return '';
+  }
+}
+
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const url = apiUrl(path);
   const method = (init?.method || 'GET').toUpperCase();
+  const headers = new Headers(init?.headers || undefined);
+  const machineId = getOrCreateMachineIdHeaderSync();
+  if (machineId && !headers.has('X-Cutline-Machine-Id')) {
+    headers.set('X-Cutline-Machine-Id', machineId);
+  }
+  const requestInit: RequestInit = { ...init, headers };
   // Never blindly retry large POST uploads/mutations many times; retry idempotent GETs briefly.
   const maxAttempts = isTauriRuntime && method === 'GET' ? 4 : 1;
   let lastErr: unknown = null;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      return await fetch(url, init);
+      return await fetch(url, requestInit);
     } catch (err) {
       lastErr = err;
       if (attempt < maxAttempts - 1) {
@@ -192,10 +230,39 @@ export async function readJsonResponse<T = any>(res: Response): Promise<T> {
     try {
       parsed = JSON.parse(text);
     } catch {
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const trimmed = text.trim();
+      const looksLikeHtml =
+        contentType.includes('text/html') ||
+        trimmed.startsWith('<!DOCTYPE') ||
+        trimmed.startsWith('<!doctype') ||
+        trimmed.startsWith('<html');
+
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}: ${text.slice(0, 180)}`);
+        const cleanSnippet = trimmed.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 180);
+        throw new Error(`HTTP ${res.status}: ${cleanSnippet || 'Request failed'}`);
       }
-      throw new Error(`Unexpected non-JSON response (HTTP ${res.status})`);
+
+      if (looksLikeHtml) {
+        if (
+          res.redirected ||
+          /accounts\.google\.com|Sign in|Google Workspace|AI Studio/i.test(trimmed)
+        ) {
+          throw new Error(
+            `Gateway returned an HTML sign-in page (HTTP ${res.status}) instead of JSON. Reload the web preview or update your Cloud App URL in Desktop settings.`
+          );
+        }
+        if (/id=["']root["']|Cutline Studio/i.test(trimmed)) {
+          throw new Error(
+            `API endpoint returned the web app HTML shell (HTTP ${res.status}) instead of JSON. Ensure you are running the full-stack server (not a static frontend preview).`
+          );
+        }
+      }
+
+      const preview = trimmed.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 140);
+      throw new Error(
+        `Unexpected non-JSON response (HTTP ${res.status}${contentType ? `, ${contentType.split(';')[0]}` : ''}): ${preview}`
+      );
     }
   }
   if (!res.ok) {
@@ -209,6 +276,7 @@ export interface ExportClipParams {
   clip: ClipCandidate;
   aspectRatio: AspectRatio;
   encodeMode: EncodeMode;
+  exportQuality?: ExportQuality;
   includeSrt?: boolean;
   burnCaptions?: boolean;
   onProjectRecovered?: (recovered: ProjectRecord) => void;
@@ -219,6 +287,7 @@ export async function exportClipWithRecovery({
   clip,
   aspectRatio,
   encodeMode,
+  exportQuality = '1080p',
   includeSrt = true,
   burnCaptions = true,
   onProjectRecovered,
@@ -239,6 +308,7 @@ export async function exportClipWithRecovery({
         subtitle_config: clip.subtitles || null,
         aspect_ratio: aspectRatio,
         encode_mode: encodeMode,
+        export_quality: exportQuality,
         include_srt: effectiveIncludeSrt,
         burn_captions: effectiveBurnCaptions,
       }),

@@ -9,10 +9,12 @@ The React frontend communicates over http://127.0.0.1:43111 with zero cloud call
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import html
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -21,6 +23,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs
+import uuid
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -45,6 +48,7 @@ from ..core.schemas import (
     AspectRatio,
     ClipCandidate,
     EncodeMode,
+    ExportQuality,
     ExportSpec,
     PublishPlatform,
     PublishStatus,
@@ -386,6 +390,7 @@ class ExportRequest(BaseModel):
     clip: ClipCandidate
     aspect_ratio: AspectRatio = AspectRatio.VERTICAL_9_16
     encode_mode: EncodeMode = EncodeMode.REENCODE
+    export_quality: ExportQuality = ExportQuality.Q_1080P
     include_srt: bool = True
     burn_captions: bool = True
     subtitle_config: Optional[SubtitleConfig] = None
@@ -1485,6 +1490,7 @@ def export_clip(req: ExportRequest):
         clip=req.clip,
         aspect_ratio=req.aspect_ratio,
         encode_mode=req.encode_mode,
+        export_quality=req.export_quality,
         include_srt=include_srt,
         burn_captions=burn_captions,
         subtitle_config=cfg,
@@ -1584,6 +1590,35 @@ def retry_job(job_id: str):
 @app.delete("/api/queue/{job_id}")
 def delete_job(job_id: str):
     return {"deleted": queue_store.delete_job(job_id)}
+
+
+def get_or_create_machine_id() -> Dict[str, str]:
+    machine_file = DATA_ROOT / "machine_id"
+    stored_id = ""
+    if machine_file.is_file():
+        try:
+            stored_id = machine_file.read_text(encoding="utf-8").strip()
+        except Exception:
+            stored_id = ""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{8,128}", stored_id):
+        raw_hw = f"{uuid.getnode()}|{platform.node()}|{platform.system()}|{platform.machine()}"
+        hw_digest = hashlib.sha256(raw_hw.encode("utf-8")).hexdigest()[:16].upper()
+        install_salt = uuid.uuid4().hex[:8].upper()
+        stored_id = f"DESK-{hw_digest}-{install_salt}"
+        try:
+            machine_file.write_text(stored_id, encoding="utf-8")
+        except Exception:
+            pass
+    return {
+        "machine_id": stored_id,
+        "machine_label": platform.node() or f"Desktop-{platform.system()}",
+        "platform": f"{platform.system().lower()}-{platform.machine().lower()}",
+    }
+
+
+@app.get("/api/license/machine-info")
+def get_machine_info():
+    return get_or_create_machine_id()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import cookieParser from 'cookie-parser';
 import multer from 'multer';
@@ -37,6 +37,22 @@ import {
   transcribeAudioWithTimestamps,
   transcribeVideoChunksWithGemini,
 } from './server/gemini.ts';
+import {
+  LicensingError,
+  activateLicenseForMachine,
+  buildPublicLicenseStatus,
+  completePaystackOrderAndMintSingleMachineKey,
+  getAdminLicensingOverview,
+  initializePaystackCheckout,
+  invalidateFreeLaunchKey,
+  issueManualSingleMachineKey,
+  normalizeExportQuality,
+  reactivateFreeLaunchKey,
+  updateMachineOrLicenseAdmin,
+  verifyFirebaseAdminBearerToken,
+  verifyPaystackCheckoutOrder,
+  verifyPaystackWebhookSignature,
+} from './server/licensing.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -901,7 +917,16 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(cookieParser());
-  app.use(express.json({ limit: '25mb' }));
+  app.use(
+    express.json({
+      limit: '25mb',
+      verify: (req: any, _res, buf) => {
+        if (req.originalUrl?.startsWith('/api/license/paystack/webhook')) {
+          req.rawBody = buf;
+        }
+      },
+    })
+  );
 
   // Serve media files with HTTP Range support for smooth <video> scrubbing
   app.use('/media/videos', express.static(VIDEOS_DIR));
@@ -949,7 +974,42 @@ async function startServer() {
     }
   });
 
-  app.post('/api/projects/upload', upload.single('video'), async (req: Request, res: Response) => {
+  const checkImportEntitlement = (req: Request, res: Response): boolean => {
+    const machineHeader = String(req.headers['x-cutline-machine-id'] || '').trim();
+    if (!machineHeader) return true;
+    try {
+      const licStatus = buildPublicLicenseStatus({ machineId: machineHeader });
+      const ent = licStatus.entitlements;
+      if (!ent.canImport) {
+        const code =
+          ent.tier === 'expired_free'
+            ? 'upgrade_required'
+            : licStatus.machine.status === 'revoked'
+              ? 'machine_revoked'
+              : 'license_required';
+        res.status(403).json({
+          error: ent.upgradeMessage || licStatus.reason,
+          code,
+          entitlements: ent,
+        });
+        return false;
+      }
+      return true;
+    } catch (err: any) {
+      res.status(err instanceof LicensingError ? err.statusCode : 403).json({
+        error: err?.message || 'Valid machine license check failed.',
+        code: err instanceof LicensingError ? err.code : 'license_error',
+      });
+      return false;
+    }
+  };
+
+  const requireImportEntitlement = (req: Request, res: Response, next: NextFunction) => {
+    if (!checkImportEntitlement(req, res)) return;
+    next();
+  };
+
+  app.post('/api/projects/upload', requireImportEntitlement, upload.single('video'), async (req: Request, res: Response) => {
     const wantsStream = req.query.stream === '1' || req.body?.stream === 'true';
     const emit = (payload: Record<string, unknown>) => {
       if (wantsStream && !res.writableEnded) {
@@ -1108,6 +1168,7 @@ async function startServer() {
   });
 
   app.post('/api/projects/url', async (req: Request, res: Response) => {
+    if (!checkImportEntitlement(req, res)) return;
     const sourceUrl = String(req.body?.url || '').trim();
     if (!sourceUrl) {
       res.status(400).json({ error: 'Streaming URL is required' });
@@ -1481,6 +1542,7 @@ print(res.model_dump_json())
   });
 
   app.put('/api/projects/:hash/transcript', async (req: Request, res: Response) => {
+    if (!checkImportEntitlement(req, res)) return;
     const hash = String(req.params.hash);
     const project = await resolveProject(hash, {
       filename: req.body?.filename,
@@ -1797,6 +1859,24 @@ print(res.model_dump_json())
   });
 
   app.post('/api/projects/:hash/ai-viral-clips', async (req: Request, res: Response) => {
+    const machineHeader = String(req.headers['x-cutline-machine-id'] || '').trim();
+    if (machineHeader) {
+      try {
+        const licStatus = buildPublicLicenseStatus({ machineId: machineHeader });
+        if (!licStatus.licensed) {
+          res.status(403).json({
+            error: licStatus.reason,
+            code: 'license_required',
+          });
+          return;
+        }
+      } catch (licErr: any) {
+        res.status(licErr instanceof LicensingError ? licErr.statusCode : 403).json({
+          error: licErr?.message || 'Valid machine license required.',
+        });
+        return;
+      }
+    }
     const hash = String(req.params.hash);
     const project = await resolveProject(hash, {
       filename: req.body?.filename,
@@ -1985,6 +2065,42 @@ print(res.model_dump_json())
 
   app.post('/api/clips/export', async (req: Request, res: Response) => {
     try {
+      const requestedQuality = normalizeExportQuality(req.body?.export_quality);
+      const requestedEncodeMode = req.body?.encode_mode === 'stream_copy' ? 'stream_copy' : 'reencode';
+      const machineHeader = String(req.headers['x-cutline-machine-id'] || '').trim();
+      if (machineHeader) {
+        const licStatus = buildPublicLicenseStatus({ machineId: machineHeader });
+        const ent = licStatus.entitlements;
+        if (licStatus.machine.status === 'revoked' || !ent.canExport) {
+          res.status(403).json({
+            error: ent.upgradeMessage || licStatus.reason,
+            code: licStatus.machine.status === 'revoked' ? 'machine_revoked' : 'license_required',
+            entitlements: ent,
+          });
+          return;
+        }
+        if (ent.maxExportQuality === '360p') {
+          if (requestedEncodeMode === 'stream_copy') {
+            res.status(403).json({
+              error:
+                'Your license key has expired. Stream Copy exports original HD quality. Switch to Re-encode at 360p or upgrade your license for HD & lossless exports.',
+              code: 'upgrade_required',
+              max_quality: '360p',
+              entitlements: ent,
+            });
+            return;
+          }
+          if (requestedQuality !== '360p') {
+            res.status(403).json({
+              error: `Your license key has expired. Exporting in ${requestedQuality} requires an active license — upgrade via Card or M-Pesa, or export at 360p.`,
+              code: 'upgrade_required',
+              max_quality: '360p',
+              entitlements: ent,
+            });
+            return;
+          }
+        }
+      }
       const hash = String(req.body?.video_hash || '');
       const project = await resolveProject(hash, {
         filename: req.body?.filename,
@@ -2014,7 +2130,8 @@ print(res.model_dump_json())
         transcript,
         subtitle_config: req.body.subtitle_config || req.body.clip?.subtitles || null,
         aspect_ratio: req.body.aspect_ratio || '9:16',
-        encode_mode: req.body.encode_mode || 'reencode',
+        encode_mode: requestedEncodeMode,
+        export_quality: requestedQuality,
         include_srt: req.body.include_srt !== false,
         burn_captions: req.body.burn_captions !== false,
         output_dir: EXPORTS_DIR,
@@ -2022,12 +2139,17 @@ print(res.model_dump_json())
       const result = JSON.parse(stdout);
       res.json({
         ...result,
+        export_quality: result.export_quality || requestedQuality,
         resolved_video_hash: effectiveHash,
         video_url: `/media/exports/${path.basename(result.video_path)}`,
         srt_url: result.srt_path ? `/media/exports/${path.basename(result.srt_path)}` : null,
         ass_url: result.ass_path ? `/media/exports/${path.basename(result.ass_path)}` : null,
       });
     } catch (err: any) {
+      if (err instanceof LicensingError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
       res.status(500).json({ error: err?.message || 'FFmpeg export failed' });
     }
   });
@@ -2156,8 +2278,8 @@ print(res.model_dump_json())
   const isAllowedLoopbackCallback = (url: string): boolean =>
     /^http:\/\/(127\.0\.0\.1|localhost):\d+\//i.test(url.trim());
 
-  // Allow Tauri desktop WebView (http://tauri.localhost / tauri://localhost) to call auth, audio, AI & social APIs
-  app.use(['/api/auth', '/api/social', '/api/audio', '/api/ai'], (req: Request, res: Response, next) => {
+  // Allow Tauri desktop WebView (http://tauri.localhost / tauri://localhost) to call auth, audio, AI, social & licensing APIs
+  app.use(['/api/auth', '/api/social', '/api/audio', '/api/ai', '/api/license'], (req: Request, res: Response, next) => {
     const origin = String(req.headers.origin || '');
     if (
       origin === 'http://tauri.localhost' ||
@@ -2168,8 +2290,8 @@ print(res.model_dump_json())
     ) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Cutline-Machine-Id');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -2593,6 +2715,291 @@ print(res.model_dump_json())
       });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Token refresh failed.' });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Machine-Tracked Licensing, Free Launch Key Invalidation & Paystack Checkout
+  // -------------------------------------------------------------------------
+  const respondLicensingError = (res: Response, err: unknown, fallback = 'Licensing request failed.') => {
+    if (err instanceof LicensingError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    const msg = err instanceof Error ? err.message : fallback;
+    res.status(500).json({ error: msg });
+  };
+
+  app.get('/api/license/status', (req: Request, res: Response) => {
+    try {
+      const machineId = String(req.query.machineId || req.headers['x-cutline-machine-id'] || '');
+      const status = buildPublicLicenseStatus({
+        machineId,
+        machineLabel: typeof req.query.machineLabel === 'string' ? req.query.machineLabel : undefined,
+        platform: typeof req.query.platform === 'string' ? req.query.platform : undefined,
+        appVersion: typeof req.query.appVersion === 'string' ? req.query.appVersion : undefined,
+      });
+      res.json(status);
+    } catch (err) {
+      respondLicensingError(res, err);
+    }
+  });
+
+  app.post('/api/license/status', (req: Request, res: Response) => {
+    try {
+      const status = buildPublicLicenseStatus({
+        machineId: String(req.body?.machineId || req.headers['x-cutline-machine-id'] || ''),
+        machineLabel: typeof req.body?.machineLabel === 'string' ? req.body.machineLabel : undefined,
+        platform: typeof req.body?.platform === 'string' ? req.body.platform : undefined,
+        appVersion: typeof req.body?.appVersion === 'string' ? req.body.appVersion : undefined,
+        ownerUid: typeof req.body?.ownerUid === 'string' ? req.body.ownerUid : null,
+      });
+      res.json(status);
+    } catch (err) {
+      respondLicensingError(res, err);
+    }
+  });
+
+  app.post('/api/license/activate', (req: Request, res: Response) => {
+    try {
+      const status = activateLicenseForMachine({
+        machineId: String(req.body?.machineId || req.headers['x-cutline-machine-id'] || ''),
+        licenseKey: String(req.body?.licenseKey || ''),
+        machineLabel: typeof req.body?.machineLabel === 'string' ? req.body.machineLabel : undefined,
+        platform: typeof req.body?.platform === 'string' ? req.body.platform : undefined,
+        appVersion: typeof req.body?.appVersion === 'string' ? req.body.appVersion : undefined,
+        ownerUid: typeof req.body?.ownerUid === 'string' ? req.body.ownerUid : null,
+      });
+      res.json(status);
+    } catch (err) {
+      respondLicensingError(res, err);
+    }
+  });
+
+  app.post('/api/license/paystack/initialize', async (req: Request, res: Response) => {
+    try {
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https');
+      const host = String(req.headers['x-forwarded-host'] || req.get('host') || '');
+      const callbackBaseUrl = host ? `${proto}://${host}` : undefined;
+      const order = await initializePaystackCheckout({
+        machineId: String(req.body?.machineId || req.headers['x-cutline-machine-id'] || ''),
+        machineLabel: typeof req.body?.machineLabel === 'string' ? req.body.machineLabel : undefined,
+        platform: typeof req.body?.platform === 'string' ? req.body.platform : undefined,
+        appVersion: typeof req.body?.appVersion === 'string' ? req.body.appVersion : undefined,
+        email: String(req.body?.email || ''),
+        phoneNumber: typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : undefined,
+        tier: typeof req.body?.tier === 'string' ? (req.body.tier as any) : undefined,
+        paymentMethod:
+          typeof req.body?.paymentMethod === 'string' ? (req.body.paymentMethod as any) : undefined,
+        ownerUid: typeof req.body?.ownerUid === 'string' ? req.body.ownerUid : null,
+        callbackBaseUrl,
+      });
+      res.json({ order });
+    } catch (err) {
+      respondLicensingError(res, err);
+    }
+  });
+
+  app.get('/api/license/paystack/verify/:reference', async (req: Request, res: Response) => {
+    try {
+      const result = await verifyPaystackCheckoutOrder(String(req.params.reference || ''));
+      res.json(result);
+    } catch (err) {
+      respondLicensingError(res, err);
+    }
+  });
+
+  app.post('/api/license/paystack/sandbox-confirm', (req: Request, res: Response) => {
+    try {
+      const reference = String(req.body?.reference || '').trim();
+      if (!reference.startsWith('SAND_PAY_')) {
+        res.status(403).json({
+          error: 'Sandbox confirmation is only permitted for test-mode checkouts.',
+        });
+        return;
+      }
+      const cancelled = Boolean(req.body?.cancelled);
+      const sandboxChannel =
+        req.body?.channel === 'card' || req.body?.channel === 'mobile_money'
+          ? `sandbox_${req.body.channel}`
+          : 'sandbox_card';
+      const result = completePaystackOrderAndMintSingleMachineKey({
+        reference,
+        success: !cancelled,
+        channel: sandboxChannel,
+        resultDesc: cancelled
+          ? 'Payment cancelled by user (Sandbox)'
+          : 'Confirmed via Paystack Sandbox Test Mode',
+      });
+      res.json(result);
+    } catch (err) {
+      respondLicensingError(res, err);
+    }
+  });
+
+  // Paystack Redirect Callback Page (verifies reference safely after hosted checkout)
+  app.get('/api/license/paystack/callback', async (req: Request, res: Response) => {
+    const rawRef = String(req.query.reference || req.query.trxref || '').trim();
+    const safeRef = /^[A-Za-z0-9_-]{4,80}$/.test(rawRef) ? rawRef : '';
+    let verifiedKey = '';
+    let statusMessage = 'Verification pending. Return to Cutline Studio and click Verify Payment.';
+    if (safeRef) {
+      try {
+        const result = await verifyPaystackCheckoutOrder(safeRef);
+        if (result.order.status === 'paid' && result.order.issuedLicenseKey) {
+          verifiedKey = result.order.issuedLicenseKey;
+          statusMessage = 'Payment confirmed and single-machine license activated.';
+        } else {
+          statusMessage = `Order status: ${result.order.status}. Return to Cutline Studio.`;
+        }
+      } catch {
+        statusMessage = 'Return to Cutline Studio to verify your Paystack transaction.';
+      }
+    }
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Paystack Verification — Cutline Studio</title></head>
+<body style="background:#0B0F17;color:#E2E8F0;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;">
+  <div style="max-width:460px;background:#111724;border:1px solid #334155;border-radius:10px;padding:24px;">
+    <h1 style="margin:0 0 8px;font-size:18px;color:#fff;">Cutline Studio Paystack Checkout</h1>
+    <p style="margin:0 0 12px;font-size:13px;color:#94A3B8;">${esc(statusMessage)}</p>
+    ${
+      verifiedKey
+        ? `<div style="background:#064E3B;border:1px solid #10B981;border-radius:6px;padding:12px;margin-bottom:12px;"><div style="font-size:11px;color:#A7F3D0;">Single-Machine License Key</div><div style="font-family:monospace;font-size:15px;font-weight:700;color:#fff;margin-top:4px;">${esc(verifiedKey)}</div></div>`
+        : ''
+    }
+    <p style="margin:0;font-size:12px;color:#64748B;">You can close this tab and return to Cutline Studio.</p>
+  </div>
+</body>
+</html>`);
+  });
+
+  // Paystack Signed Webhook (HMAC SHA-512 verified via x-paystack-signature)
+  app.post('/api/license/paystack/webhook', (req: Request, res: Response) => {
+    try {
+      const signature = String(req.headers['x-paystack-signature'] || '');
+      const rawBody = (req as any).rawBody as Buffer | undefined;
+      if (!verifyPaystackWebhookSignature(rawBody, signature)) {
+        res.status(401).json({ error: 'Invalid Paystack webhook signature.' });
+        return;
+      }
+
+      const eventType = String(req.body?.event || '');
+      const data = req.body?.data;
+      if (eventType === 'charge.success' && data?.reference) {
+        const reference = String(data.reference).trim();
+        completePaystackOrderAndMintSingleMachineKey({
+          reference,
+          success: true,
+          channel: typeof data.channel === 'string' ? data.channel : 'mobile_money',
+          paystackTransactionId: data.id ? String(data.id) : null,
+          resultDesc: typeof data.gateway_response === 'string' ? data.gateway_response : 'Paystack charge.success',
+          paidAmountSubunit: typeof data.amount === 'number' ? data.amount : Number(data.amount || 0),
+          paidCurrency: typeof data.currency === 'string' ? data.currency : undefined,
+        });
+      }
+      res.status(200).json({ received: true });
+    } catch (err) {
+      respondLicensingError(res, err);
+    }
+  });
+
+  app.get('/api/license/admin/overview', async (req: Request, res: Response) => {
+    try {
+      await verifyFirebaseAdminBearerToken(req.headers.authorization);
+      res.json(getAdminLicensingOverview());
+    } catch (err) {
+      respondLicensingError(res, err);
+    }
+  });
+
+  app.post('/api/license/admin/invalidate-free-key', async (req: Request, res: Response) => {
+    try {
+      const admin = await verifyFirebaseAdminBearerToken(req.headers.authorization);
+      invalidateFreeLaunchKey({
+        reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
+        adminEmail: admin.email,
+      });
+      res.json(getAdminLicensingOverview());
+    } catch (err) {
+      respondLicensingError(res, err);
+    }
+  });
+
+  app.post('/api/license/admin/reactivate-free-key', async (req: Request, res: Response) => {
+    try {
+      await verifyFirebaseAdminBearerToken(req.headers.authorization);
+      reactivateFreeLaunchKey({
+        newKeyCode: typeof req.body?.newKeyCode === 'string' ? req.body.newKeyCode : undefined,
+        showHint: typeof req.body?.showHint === 'boolean' ? req.body.showHint : undefined,
+        priceKes: typeof req.body?.priceKes === 'number' ? req.body.priceKes : undefined,
+        currency: typeof req.body?.currency === 'string' ? req.body.currency : undefined,
+        tierPricesKes:
+          req.body?.tierPricesKes && typeof req.body.tierPricesKes === 'object'
+            ? {
+                weekly:
+                  typeof req.body.tierPricesKes.weekly === 'number'
+                    ? req.body.tierPricesKes.weekly
+                    : undefined,
+                monthly:
+                  typeof req.body.tierPricesKes.monthly === 'number'
+                    ? req.body.tierPricesKes.monthly
+                    : undefined,
+                yearly:
+                  typeof req.body.tierPricesKes.yearly === 'number'
+                    ? req.body.tierPricesKes.yearly
+                    : undefined,
+              }
+            : undefined,
+      });
+      res.json(getAdminLicensingOverview());
+    } catch (err) {
+      respondLicensingError(res, err);
+    }
+  });
+
+  app.post('/api/license/admin/machine-status', async (req: Request, res: Response) => {
+    try {
+      await verifyFirebaseAdminBearerToken(req.headers.authorization);
+      updateMachineOrLicenseAdmin({
+        machineId: typeof req.body?.machineId === 'string' ? req.body.machineId : undefined,
+        machineStatus:
+          req.body?.machineStatus === 'revoked' || req.body?.machineStatus === 'active'
+            ? req.body.machineStatus
+            : undefined,
+        licenseKey: typeof req.body?.licenseKey === 'string' ? req.body.licenseKey : undefined,
+        licenseStatus:
+          req.body?.licenseStatus === 'invalidated' || req.body?.licenseStatus === 'active'
+            ? req.body.licenseStatus
+            : undefined,
+      });
+      res.json(getAdminLicensingOverview());
+    } catch (err) {
+      respondLicensingError(res, err);
+    }
+  });
+
+  app.post('/api/license/admin/issue-key', async (req: Request, res: Response) => {
+    try {
+      await verifyFirebaseAdminBearerToken(req.headers.authorization);
+      const issued = issueManualSingleMachineKey({
+        targetMachineId:
+          typeof req.body?.targetMachineId === 'string' && req.body.targetMachineId.trim()
+            ? req.body.targetMachineId.trim()
+            : undefined,
+        tier: typeof req.body?.tier === 'string' ? (req.body.tier as any) : undefined,
+        note: typeof req.body?.note === 'string' ? req.body.note : undefined,
+        amountKes: typeof req.body?.amountKes === 'number' ? req.body.amountKes : undefined,
+      });
+      res.json({
+        license: issued.license,
+        overview: getAdminLicensingOverview(),
+      });
+    } catch (err) {
+      respondLicensingError(res, err);
     }
   });
 

@@ -99,6 +99,273 @@
         "scopes",
         "updatedAt"
       ]
+    },
+    "LicenseConfig": {
+      "title": "LicenseConfig",
+      "description": "Global licensing phase configuration controlling the free launch key and multi-period KES pricing (weekly 150, monthly 500, yearly 5000).",
+      "type": "object",
+      "properties": {
+        "configId": {
+          "type": "string",
+          "enum": ["global"]
+        },
+        "freeLaunchEnabled": {
+          "type": "boolean"
+        },
+        "freeLaunchKeyCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "freeLaunchKeyInvalidated": {
+          "type": "boolean"
+        },
+        "launchKeyInvalidatedReason": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "weeklyPriceKes": {
+          "type": "number"
+        },
+        "singleMachinePriceKes": {
+          "type": "number"
+        },
+        "yearlyPriceKes": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "configId",
+        "freeLaunchEnabled",
+        "freeLaunchKeyCode",
+        "freeLaunchKeyInvalidated",
+        "launchKeyInvalidatedReason",
+        "weeklyPriceKes",
+        "singleMachinePriceKes",
+        "yearlyPriceKes",
+        "updatedAt"
+      ]
+    },
+    "MachineInstallation": {
+      "title": "MachineInstallation",
+      "description": "Tracked desktop or web machine installation record bound to a license key.",
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "hostname": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "platform": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "licenseKey": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "planType": {
+          "type": "string",
+          "enum": ["free_launch", "paystack_single"]
+        },
+        "licenseTier": {
+          "type": "string",
+          "enum": ["free_launch", "weekly", "monthly", "yearly"]
+        },
+        "expiresAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "expired", "revoked", "invalidated_key"]
+        },
+        "installedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "machineId",
+        "ownerUid",
+        "hostname",
+        "platform",
+        "licenseKey",
+        "planType",
+        "licenseTier",
+        "expiresAtIso",
+        "status",
+        "installedAt",
+        "lastSeenAt"
+      ]
+    },
+    "LicenseKeyRecord": {
+      "title": "LicenseKeyRecord",
+      "description": "Issued free-launch or single-machine multi-period Paystack license key.",
+      "type": "object",
+      "properties": {
+        "licenseKey": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 80
+        },
+        "planType": {
+          "type": "string",
+          "enum": ["free_launch", "paystack_single"]
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["free_launch", "weekly", "monthly", "yearly"]
+        },
+        "durationDays": {
+          "type": "integer"
+        },
+        "expiresAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "invalidated"]
+        },
+        "maxMachines": {
+          "type": "integer"
+        },
+        "boundMachineId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "customerEmailMasked": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "paystackReference": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "amountKes": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "licenseKey",
+        "planType",
+        "tier",
+        "durationDays",
+        "expiresAtIso",
+        "status",
+        "maxMachines",
+        "boundMachineId",
+        "ownerUid",
+        "customerEmailMasked",
+        "paystackReference",
+        "amountKes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaystackTransaction": {
+      "title": "PaystackTransaction",
+      "description": "Paystack card or mobile money checkout transaction tied to a multi-period single-machine key purchase.",
+      "type": "object",
+      "properties": {
+        "reference": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "customerEmailMasked": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["weekly", "monthly", "yearly"]
+        },
+        "durationDays": {
+          "type": "integer"
+        },
+        "amountKes": {
+          "type": "number"
+        },
+        "channel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "paid", "failed"]
+        },
+        "issuedLicenseKey": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "isSandbox": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "reference",
+        "machineId",
+        "ownerUid",
+        "customerEmailMasked",
+        "tier",
+        "durationDays",
+        "amountKes",
+        "channel",
+        "status",
+        "issuedLicenseKey",
+        "isSandbox",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -109,6 +376,22 @@
     "/users/{userId}/socialConnections/{platform}": {
       "schema": { "$ref": "#/entities/SocialConnection" },
       "description": "Owner-only connected social accounts and OAuth tokens keyed by platform (tiktok, instagram, youtube)."
+    },
+    "/licenseConfig/{configId}": {
+      "schema": { "$ref": "#/entities/LicenseConfig" },
+      "description": "Global license configuration (singleton ID 'global'), admin-writable only."
+    },
+    "/machines/{machineId}": {
+      "schema": { "$ref": "#/entities/MachineInstallation" },
+      "description": "Machine installation registry entries keyed by machineId."
+    },
+    "/licenses/{licenseKeyId}": {
+      "schema": { "$ref": "#/entities/LicenseKeyRecord" },
+      "description": "Issued free-launch or single-machine Paystack license keys."
+    },
+    "/paymentTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/PaystackTransaction" },
+      "description": "Paystack payment logs."
     }
   }
 }

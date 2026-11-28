@@ -1,5 +1,6 @@
 export type AspectRatio = '16:9' | '9:16';
 export type EncodeMode = 'stream_copy' | 'reencode';
+export type ExportQuality = '360p' | '720p' | '1080p';
 export type PublishPlatform = 'youtube_shorts' | 'tiktok' | 'instagram_reels' | 'x_video';
 export type PublishStatus = 'queued' | 'scheduled' | 'publishing' | 'published' | 'failed' | 'cancelled';
 
@@ -134,6 +135,7 @@ export interface ExportResult {
   ass_url: string | null;
   aspect_ratio: AspectRatio;
   encode_mode: EncodeMode;
+  export_quality?: ExportQuality;
   duration_sec: number;
   file_size_bytes: number;
 }
@@ -172,3 +174,155 @@ export interface ArchTreeNode {
   layer: 'core' | 'adapter' | 'ui' | 'tests' | 'root';
   bytes: number;
 }
+
+export type LicensePlanType = 'free_launch' | 'paystack_single';
+export type PaidLicenseTier = 'weekly' | 'monthly' | 'yearly';
+export type LicenseTier = 'free_launch' | PaidLicenseTier;
+export type PaystackPaymentMethod = 'all' | 'card' | 'mobile_money';
+export type MachineLicenseStatus =
+  | 'pending_key'
+  | 'active'
+  | 'expired'
+  | 'invalidated_key'
+  | 'revoked';
+export type EntitlementTier = 'premium' | 'expired_free' | 'pending_key' | 'revoked';
+
+export interface MachineEntitlements {
+  tier: EntitlementTier;
+  isFreeLaunchPremium: boolean;
+  canImport: boolean;
+  canExport: boolean;
+  maxExportQuality: ExportQuality;
+  allowStreamCopy: boolean;
+  canAiAnalyze: boolean;
+  upgradeMessage: string | null;
+}
+
+export interface LicenseTierPricing {
+  weekly: number;
+  monthly: number;
+  yearly: number;
+}
+
+export interface LicensePlanOption {
+  tier: PaidLicenseTier;
+  label: string;
+  durationDays: number;
+  priceKes: number;
+  description: string;
+}
+
+export interface MachineInstallationRecord {
+  machineId: string;
+  machineLabel: string;
+  platform: string;
+  appVersion: string;
+  activeLicenseKey: string | null;
+  planType: LicensePlanType | null;
+  licenseTier: LicenseTier | null;
+  expiresAtIso: string | null;
+  status: MachineLicenseStatus;
+  installedAtIso: string;
+  lastSeenAtIso: string;
+  activationCount: number;
+  ownerUid: string | null;
+}
+
+export interface LicensingSummaryStats {
+  totalMachines: number;
+  activeMachines: number;
+  freeKeyMachines: number;
+  paidMachines: number;
+  expiredMachines: number;
+  invalidatedMachines: number;
+  pendingMachines: number;
+  totalPaidKeysIssued: number;
+  freeLaunchActive: boolean;
+  freeLaunchInvalidated: boolean;
+}
+
+export interface PublicLicenseStatusResponse {
+  licensed: boolean;
+  reason: string;
+  machine: MachineInstallationRecord;
+  entitlements?: MachineEntitlements;
+  summary: LicensingSummaryStats;
+  config: {
+    freeLaunchEnabled: boolean;
+    freeLaunchKeyInvalidated: boolean;
+    invalidatedAtIso: string | null;
+    invalidatedReason: string | null;
+    freeLaunchKeyHint: string | null;
+    priceKes: number;
+    tierPricesKes: LicenseTierPricing;
+    plans: LicensePlanOption[];
+    currency: string;
+    paystackMode: 'live' | 'sandbox_test';
+  };
+}
+
+export interface PaystackCheckoutOrder {
+  reference: string;
+  accessCode: string | null;
+  authorizationUrl: string | null;
+  machineId: string;
+  machineLabel: string;
+  platform: string;
+  customerEmailMasked: string;
+  phoneMasked: string | null;
+  tier: PaidLicenseTier;
+  durationDays: number;
+  paymentMethod: PaystackPaymentMethod;
+  channel: string;
+  currency: string;
+  amountKes: number;
+  status: 'pending' | 'paid' | 'failed';
+  resultDesc: string;
+  paystackTransactionId: string | null;
+  issuedLicenseKey: string | null;
+  isSandbox: boolean;
+  createdAtIso: string;
+  updatedAtIso: string;
+}
+
+export interface IssuedLicenseRecord {
+  licenseKey: string;
+  planType: LicensePlanType;
+  tier: LicenseTier;
+  durationDays: number | null;
+  expiresAtIso: string | null;
+  status: 'active' | 'invalidated';
+  maxMachines: number;
+  boundMachineId: string | null;
+  boundMachineLabel: string | null;
+  ownerUid: string | null;
+  customerEmailMasked: string | null;
+  paystackReference: string | null;
+  amountKes: number;
+  createdAtIso: string;
+  activatedAtIso: string | null;
+  invalidatedAtIso: string | null;
+  note: string | null;
+}
+
+export interface AdminLicensingOverview {
+  config: {
+    freeLaunchEnabled: boolean;
+    freeLaunchKey: string;
+    freeLaunchKeyInvalidated: boolean;
+    invalidatedAtIso: string | null;
+    invalidatedReason: string | null;
+    showPromoKeyHint: boolean;
+    priceKes: number;
+    tierPricesKes: LicenseTierPricing;
+    currency: string;
+    updatedAtIso: string;
+  };
+  plans: LicensePlanOption[];
+  summary: LicensingSummaryStats;
+  machines: MachineInstallationRecord[];
+  licenses: IssuedLicenseRecord[];
+  paystackOrders: PaystackCheckoutOrder[];
+  paystackConfigured: boolean;
+}
+

@@ -15,7 +15,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { apiUrl, isTauriRuntime } from '../lib/api';
+import { apiUrl, getOrCreateMachineIdHeaderSync, isTauriRuntime } from '../lib/api';
 import type { ProjectRecord, TranscriptSegment } from '../types';
 
 export interface SaveTranscriptPayload {
@@ -26,6 +26,8 @@ export interface SaveTranscriptPayload {
 
 interface AudioTranscribeViewProps {
   activeProject: ProjectRecord | null;
+  canImport?: boolean;
+  onRequireUpgrade?: (reason?: string) => void;
   onUseAsHighlightPrompt: (text: string) => void;
   onSaveAsProjectTranscript: (payload: SaveTranscriptPayload) => Promise<void>;
 }
@@ -204,6 +206,8 @@ interface TranscribeResponsePayload {
 
 export const AudioTranscribeView: React.FC<AudioTranscribeViewProps> = ({
   activeProject,
+  canImport = true,
+  onRequireUpgrade,
   onUseAsHighlightPrompt,
   onSaveAsProjectTranscript,
 }) => {
@@ -311,6 +315,10 @@ export const AudioTranscribeView: React.FC<AudioTranscribeViewProps> = ({
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', apiUrl('/api/audio/transcribe?stream=1'), true);
+      const machineId = getOrCreateMachineIdHeaderSync();
+      if (machineId) {
+        xhr.setRequestHeader('X-Cutline-Machine-Id', machineId);
+      }
 
       let processedOffset = 0;
       let partialAccumulator: TranscriptSegment[] = [];
@@ -822,11 +830,20 @@ export const AudioTranscribeView: React.FC<AudioTranscribeViewProps> = ({
               <button
                 type="button"
                 disabled={isRecording || isTranscribing}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => {
+                  if (!canImport) {
+                    const msg =
+                      'Importing external audio files is disabled because your license key has expired. Upgrade your license to import media.';
+                    setErrorMsg(msg);
+                    onRequireUpgrade?.(msg);
+                    return;
+                  }
+                  fileInputRef.current?.click();
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-100 border border-slate-700 rounded transition-colors whitespace-nowrap"
               >
                 <Upload className="w-3.5 h-3.5" />
-                Upload Audio / MP3
+                {canImport ? 'Upload Audio / MP3' : 'Upload Audio (Upgrade)'}
               </button>
 
               {activeProject && (

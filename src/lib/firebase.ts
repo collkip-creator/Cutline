@@ -392,3 +392,104 @@ export async function disconnectSocialConnection(
     handleFirestoreError(error, OperationType.DELETE, docPath);
   }
 }
+
+export const LICENSE_ADMIN_EMAIL = 'collkip@gmail.com';
+
+export function isVerifiedLicenseAdmin(user: User | null): boolean {
+  return Boolean(
+    user &&
+      user.emailVerified &&
+      (user.email || '').trim().toLowerCase() === LICENSE_ADMIN_EMAIL
+  );
+}
+
+export async function syncMachineRecordToFirestore(params: {
+  machineId: string;
+  hostname: string;
+  platform: string;
+  licenseKey: string;
+  planType: 'free_launch' | 'paystack_single';
+  licenseTier: 'free_launch' | 'weekly' | 'monthly' | 'yearly';
+  expiresAtIso: string | null;
+  status: 'active' | 'expired' | 'revoked' | 'invalidated_key';
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  const cleanId = params.machineId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!cleanId) return;
+  const docPath = `machines/${cleanId}`;
+  const ref = doc(db, 'machines', cleanId);
+  const safeExpires = (params.expiresAtIso || '').slice(0, 64);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        machineId: cleanId,
+        ownerUid: user.uid,
+        hostname: (params.hostname || 'Workstation').slice(0, 160),
+        platform: (params.platform || 'web').slice(0, 80),
+        licenseKey: (params.licenseKey || '').slice(0, 80),
+        planType: params.planType,
+        licenseTier: params.licenseTier,
+        expiresAtIso: safeExpires,
+        status: params.status === 'revoked' ? 'invalidated_key' : params.status,
+        installedAt: serverTimestamp(),
+        lastSeenAt: serverTimestamp(),
+      });
+    } else {
+      const existingData = snap.data();
+      if (existingData.status === 'revoked' && !isVerifiedLicenseAdmin(user)) {
+        return;
+      }
+      await setDoc(
+        ref,
+        {
+          machineId: cleanId,
+          ownerUid: String(existingData.ownerUid || user.uid),
+          hostname: (params.hostname || String(existingData.hostname || 'Workstation')).slice(0, 160),
+          platform: (params.platform || String(existingData.platform || 'web')).slice(0, 80),
+          licenseKey: (params.licenseKey || '').slice(0, 80),
+          planType: params.planType,
+          licenseTier: params.licenseTier,
+          expiresAtIso: safeExpires,
+          status: params.status,
+          installedAt: existingData.installedAt,
+          lastSeenAt: serverTimestamp(),
+        },
+        { merge: false }
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function syncAdminLicenseConfigToFirestore(cfg: {
+  freeLaunchEnabled: boolean;
+  freeLaunchKeyCode: string;
+  freeLaunchKeyInvalidated: boolean;
+  launchKeyInvalidatedReason: string | null;
+  weeklyPriceKes: number;
+  singleMachinePriceKes: number;
+  yearlyPriceKes: number;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!isVerifiedLicenseAdmin(user)) return;
+  const docPath = 'licenseConfig/global';
+  try {
+    await setDoc(doc(db, 'licenseConfig', 'global'), {
+      configId: 'global',
+      freeLaunchEnabled: Boolean(cfg.freeLaunchEnabled),
+      freeLaunchKeyCode: (cfg.freeLaunchKeyCode || 'CUTLINE-FREE-2026').slice(0, 64),
+      freeLaunchKeyInvalidated: Boolean(cfg.freeLaunchKeyInvalidated),
+      launchKeyInvalidatedReason: (cfg.launchKeyInvalidatedReason || '').slice(0, 240),
+      weeklyPriceKes: Math.max(1, Math.round(cfg.weeklyPriceKes || 150)),
+      singleMachinePriceKes: Math.max(1, Math.round(cfg.singleMachinePriceKes || 500)),
+      yearlyPriceKes: Math.max(1, Math.round(cfg.yearlyPriceKes || 5000)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+

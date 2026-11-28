@@ -31,6 +31,10 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'collkip@gmail.com';
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
@@ -78,6 +82,180 @@ service cloud.firestore {
         && data.refreshToken is string && data.refreshToken.size() <= 4096
         && (data.expiresAt is int || data.expiresAt is float) && data.expiresAt >= 0
         && data.scopes is list && data.scopes.size() <= 25 && (data.scopes.size() == 0 || data.scopes[0] is string)
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidLicenseConfig(data, configId) {
+      return configId == 'global'
+        && data.keys().hasAll([
+          'configId',
+          'freeLaunchEnabled',
+          'freeLaunchKeyCode',
+          'freeLaunchKeyInvalidated',
+          'launchKeyInvalidatedReason',
+          'weeklyPriceKes',
+          'singleMachinePriceKes',
+          'yearlyPriceKes',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'configId',
+          'freeLaunchEnabled',
+          'freeLaunchKeyCode',
+          'freeLaunchKeyInvalidated',
+          'launchKeyInvalidatedReason',
+          'weeklyPriceKes',
+          'singleMachinePriceKes',
+          'yearlyPriceKes',
+          'updatedAt'
+        ])
+        && data.configId == 'global'
+        && data.freeLaunchEnabled is bool
+        && data.freeLaunchKeyCode is string && data.freeLaunchKeyCode.size() >= 4 && data.freeLaunchKeyCode.size() <= 64
+        && data.freeLaunchKeyInvalidated is bool
+        && data.launchKeyInvalidatedReason is string && data.launchKeyInvalidatedReason.size() <= 240
+        && (data.weeklyPriceKes is int || data.weeklyPriceKes is float) && data.weeklyPriceKes >= 1
+        && (data.singleMachinePriceKes is int || data.singleMachinePriceKes is float) && data.singleMachinePriceKes >= 1
+        && (data.yearlyPriceKes is int || data.yearlyPriceKes is float) && data.yearlyPriceKes >= 1
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidMachineInstallation(data, machineId) {
+      return isValidId(machineId)
+        && data.keys().hasAll([
+          'machineId',
+          'ownerUid',
+          'hostname',
+          'platform',
+          'licenseKey',
+          'planType',
+          'licenseTier',
+          'expiresAtIso',
+          'status',
+          'installedAt',
+          'lastSeenAt'
+        ])
+        && data.keys().hasOnly([
+          'machineId',
+          'ownerUid',
+          'hostname',
+          'platform',
+          'licenseKey',
+          'planType',
+          'licenseTier',
+          'expiresAtIso',
+          'status',
+          'installedAt',
+          'lastSeenAt'
+        ])
+        && data.machineId == machineId
+        && isValidId(data.ownerUid)
+        && data.hostname is string && data.hostname.size() <= 160
+        && data.platform is string && data.platform.size() <= 80
+        && data.licenseKey is string && data.licenseKey.size() <= 80
+        && data.planType is string && data.planType in ['free_launch', 'paystack_single']
+        && data.licenseTier is string && data.licenseTier in ['free_launch', 'weekly', 'monthly', 'yearly']
+        && data.expiresAtIso is string && data.expiresAtIso.size() <= 64
+        && data.status is string && data.status in ['active', 'expired', 'revoked', 'invalidated_key']
+        && data.installedAt is timestamp
+        && data.lastSeenAt is timestamp && data.lastSeenAt == request.time;
+    }
+
+    function isValidLicenseKeyRecord(data, licenseKeyId) {
+      return isValidId(licenseKeyId)
+        && data.keys().hasAll([
+          'licenseKey',
+          'planType',
+          'tier',
+          'durationDays',
+          'expiresAtIso',
+          'status',
+          'maxMachines',
+          'boundMachineId',
+          'ownerUid',
+          'customerEmailMasked',
+          'paystackReference',
+          'amountKes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'licenseKey',
+          'planType',
+          'tier',
+          'durationDays',
+          'expiresAtIso',
+          'status',
+          'maxMachines',
+          'boundMachineId',
+          'ownerUid',
+          'customerEmailMasked',
+          'paystackReference',
+          'amountKes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.licenseKey == licenseKeyId
+        && data.planType is string && data.planType in ['free_launch', 'paystack_single']
+        && data.tier is string && data.tier in ['free_launch', 'weekly', 'monthly', 'yearly']
+        && data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 3660
+        && data.expiresAtIso is string && data.expiresAtIso.size() <= 64
+        && data.status is string && data.status in ['active', 'invalidated']
+        && data.maxMachines is int && data.maxMachines >= 1
+        && (data.planType != 'paystack_single' || data.maxMachines == 1)
+        && data.boundMachineId is string && data.boundMachineId.size() <= 128
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.customerEmailMasked is string && data.customerEmailMasked.size() <= 120
+        && data.paystackReference is string && data.paystackReference.size() <= 80
+        && (data.amountKes is int || data.amountKes is float) && data.amountKes >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidPaystackTransaction(data, txId) {
+      return isValidId(txId)
+        && data.keys().hasAll([
+          'reference',
+          'machineId',
+          'ownerUid',
+          'customerEmailMasked',
+          'tier',
+          'durationDays',
+          'amountKes',
+          'channel',
+          'status',
+          'issuedLicenseKey',
+          'isSandbox',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'reference',
+          'machineId',
+          'ownerUid',
+          'customerEmailMasked',
+          'tier',
+          'durationDays',
+          'amountKes',
+          'channel',
+          'status',
+          'issuedLicenseKey',
+          'isSandbox',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.reference == txId
+        && isValidId(data.machineId)
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.customerEmailMasked is string && data.customerEmailMasked.size() <= 120
+        && data.tier is string && data.tier in ['weekly', 'monthly', 'yearly']
+        && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 3660
+        && (data.amountKes is int || data.amountKes is float) && data.amountKes >= 1
+        && data.channel is string && data.channel.size() <= 40
+        && data.status is string && data.status in ['pending', 'paid', 'failed']
+        && data.issuedLicenseKey is string && data.issuedLicenseKey.size() <= 80
+        && data.isSandbox is bool
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp && data.updatedAt == request.time;
     }
 
@@ -129,6 +307,119 @@ service cloud.firestore {
           );
         allow delete: if isOwner(userId) && isValidId(userId) && isValidSocialPlatform(platform);
       }
+    }
+
+    // Global licensing configuration (singleton 'global'): verified users may get; admin only may list/create/update
+    match /licenseConfig/{configId} {
+      allow get: if isVerifiedUser() && configId == 'global';
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidLicenseConfig(incoming(), configId);
+      allow update: if isAdmin()
+        && isValidLicenseConfig(incoming(), configId)
+        && incoming().configId == existing().configId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'freeLaunchEnabled',
+          'freeLaunchKeyCode',
+          'freeLaunchKeyInvalidated',
+          'launchKeyInvalidatedReason',
+          'weeklyPriceKes',
+          'singleMachinePriceKes',
+          'yearlyPriceKes',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Machine installation tracking: admin can view/manage all; verified owner can view/register/heartbeat own machine
+    match /machines/{machineId} {
+      allow get: if isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidMachineInstallation(incoming(), machineId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().installedAt == request.time;
+      allow update: if isValidMachineInstallation(incoming(), machineId)
+        && incoming().machineId == existing().machineId
+        && incoming().installedAt == existing().installedAt
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'licenseKey',
+              'planType',
+              'licenseTier',
+              'expiresAtIso',
+              'lastSeenAt'
+            ])
+          )
+          || (
+            isVerifiedUser()
+            && existing().ownerUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && existing().status != 'revoked'
+            && incoming().status != 'revoked'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'hostname',
+              'platform',
+              'licenseKey',
+              'planType',
+              'licenseTier',
+              'expiresAtIso',
+              'status',
+              'lastSeenAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    // Issued license keys: admin creates/updates; owners can read their own keys
+    match /licenses/{licenseKeyId} {
+      allow get: if isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isAdmin()
+        && isValidLicenseKeyRecord(incoming(), licenseKeyId)
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidLicenseKeyRecord(incoming(), licenseKeyId)
+        && incoming().licenseKey == existing().licenseKey
+        && incoming().planType == existing().planType
+        && incoming().tier == existing().tier
+        && incoming().durationDays == existing().durationDays
+        && incoming().maxMachines == existing().maxMachines
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'boundMachineId',
+          'expiresAtIso',
+          'ownerUid',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Paystack payment transaction log: admin writes; buyer or admin reads
+    match /paymentTransactions/{txId} {
+      allow get: if isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isAdmin()
+        && isValidPaystackTransaction(incoming(), txId)
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidPaystackTransaction(incoming(), txId)
+        && incoming().reference == existing().reference
+        && incoming().machineId == existing().machineId
+        && incoming().tier == existing().tier
+        && incoming().durationDays == existing().durationDays
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'channel',
+          'issuedLicenseKey',
+          'updatedAt'
+        ]);
+      allow delete: if false;
     }
   }
 }

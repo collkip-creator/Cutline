@@ -224,6 +224,44 @@ fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
         .map_err(|e| format!("Failed to open system browser: {}", e))
 }
 
+#[tauri::command]
+fn get_machine_id() -> Result<String, String> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
+    let dir = home.join(".cutline_studio");
+    let _ = create_dir_all(&dir);
+    let path = dir.join("machine_id");
+    if let Ok(existing) = read_to_string(&path) {
+        let trimmed = existing.trim().to_string();
+        if trimmed.len() >= 8 && trimmed.len() <= 128 {
+            return Ok(trimmed);
+        }
+    }
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "WORKSTATION".to_string());
+    let clean_host: String = host
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(10)
+        .collect();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let id = format!(
+        "TAURI-{}-{:X}",
+        if clean_host.is_empty() { "PC" } else { &clean_host },
+        (nanos & 0xFFFFFFFFFFFF)
+    );
+    if let Ok(mut f) = OpenOptions::new().create(true).write(true).truncate(true).open(&path) {
+        let _ = write!(f, "{}", id);
+    }
+    Ok(id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let shared_state = SidecarState(Arc::new(Mutex::new(SidecarInner::default())));
@@ -235,7 +273,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_sidecar_diagnostics,
             restart_sidecar,
-            open_external_url
+            open_external_url,
+            get_machine_id
         ])
         .setup(move |app| {
             spawn_sidecar(app.handle(), &setup_state);

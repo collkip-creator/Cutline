@@ -1,0 +1,57 @@
+{
+  "config": {
+    "freeLaunchEnabled": true,
+    "freeLaunchKey": "CUTLINE-FREE-2026",
+    "freeLaunchKeyInvalidated": false,
+    "invalidatedAtIso": null,
+    "invalidatedReason": null,
+    "showPromoKeyHint": true,
+    "priceKes": 4,
+    "tierPricesKes": {
+      "weekly": 2,
+      "monthly": 4,
+      "yearly": 38
+    },
+    "currency": "USD",
+    "updatedAtIso": "2026-11-28T18:38:23.677Z"
+  },
+  "machines": {
+    "WEB-786FBBAD22E74BD8": {
+      "machineId": "WEB-786FBBAD22E74BD8",
+      "machineLabel": "Windows-Browser-en-GB",
+      "platform": "web-browser",
+      "appVersion": "0.1.0",
+      "activeLicenseKey": null,
+      "planType": null,
+      "licenseTier": null,
+      "expiresAtIso": null,
+      "status": "pending_key",
+      "installedAtIso": "2026-11-28T18:27:24.362Z",
+      "lastSeenAtIso": "2026-11-28T18:44:29.338Z",
+      "activationCount": 0,
+      "ownerUid": "36SUh4MCnMPjavi46aBl5PqNALE3"
+    }
+  },
+  "licenses": {
+    "CUTLINE-FREE-2026": {
+      "licenseKey": "CUTLINE-FREE-2026",
+      "planType": "free_launch",
+      "tier": "free_launch",
+      "durationDays": null,
+      "expiresAtIso": null,
+      "status": "active",
+      "maxMachines": 100000,
+      "boundMachineId": null,
+      "boundMachineLabel": null,
+      "ownerUid": null,
+      "customerEmailMasked": null,
+      "paystackReference": null,
+      "amountKes": 0,
+      "createdAtIso": "2026-11-28T18:27:24.361Z",
+      "activatedAtIso": null,
+      "invalidatedAtIso": null,
+      "note": "Active free launch key."
+    }
+  },
+  "paystackOrders": {}
+}

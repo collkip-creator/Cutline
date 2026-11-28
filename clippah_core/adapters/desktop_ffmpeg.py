@@ -24,7 +24,23 @@ from typing import Dict, List, Optional
 
 from ..core.focus import analyze_clip_focus, build_ffmpeg_crop_x_expr
 from ..core.interfaces import ProgressCallback, VideoProcessor
-from ..core.schemas import AspectRatio, EncodeMode, ExportResult, ExportSpec, FocusMode
+from ..core.schemas import (
+    AspectRatio,
+    EncodeMode,
+    ExportQuality,
+    ExportResult,
+    ExportSpec,
+    FocusMode,
+)
+
+_EXPORT_DIMENSIONS: Dict[tuple[AspectRatio, ExportQuality], tuple[int, int]] = {
+    (AspectRatio.VERTICAL_9_16, ExportQuality.Q_360P): (360, 640),
+    (AspectRatio.VERTICAL_9_16, ExportQuality.Q_720P): (720, 1280),
+    (AspectRatio.VERTICAL_9_16, ExportQuality.Q_1080P): (1080, 1920),
+    (AspectRatio.LANDSCAPE_16_9, ExportQuality.Q_360P): (640, 360),
+    (AspectRatio.LANDSCAPE_16_9, ExportQuality.Q_720P): (1280, 720),
+    (AspectRatio.LANDSCAPE_16_9, ExportQuality.Q_1080P): (1920, 1080),
+}
 
 
 def _subprocess_kwargs() -> dict:
@@ -145,7 +161,13 @@ class FFmpegVideoProcessor(VideoProcessor):
 
         safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in spec.clip.id)
         ratio_tag = "9x16" if spec.aspect_ratio == AspectRatio.VERTICAL_9_16 else "16x9"
-        base_name = f"{safe_id}_{ratio_tag}"
+        quality_val = (
+            spec.export_quality.value
+            if isinstance(spec.export_quality, ExportQuality)
+            else str(spec.export_quality or "1080p")
+        )
+        export_quality = ExportQuality(quality_val)
+        base_name = f"{safe_id}_{ratio_tag}_{export_quality.value}"
 
         video_out = out_dir / f"{base_name}.mp4"
         srt_out: Optional[Path] = None
@@ -183,6 +205,10 @@ class FFmpegVideoProcessor(VideoProcessor):
         if use_stream_copy:
             cmd.extend(["-c", "copy", "-avoid_negative_ts", "make_zero"])
         else:
+            out_w, out_h = _EXPORT_DIMENSIONS.get(
+                (spec.aspect_ratio, export_quality),
+                (1080, 1920) if spec.aspect_ratio == AspectRatio.VERTICAL_9_16 else (1920, 1080),
+            )
             vf_filters: List[str] = []
             if spec.aspect_ratio == AspectRatio.VERTICAL_9_16:
                 focus_cfg = spec.focus_config or spec.clip.focus
@@ -198,9 +224,11 @@ class FFmpegVideoProcessor(VideoProcessor):
                         ffmpeg_bin=self.ffmpeg_bin,
                     )
                 crop_x_expr = build_ffmpeg_crop_x_expr(focus_cfg, AspectRatio.VERTICAL_9_16)
-                vf_filters.append(f"crop='min(iw,ih*9/16)':ih:'{crop_x_expr}':0,scale=1080:1920")
+                vf_filters.append(f"crop='min(iw,ih*9/16)':ih:'{crop_x_expr}':0,scale={out_w}:{out_h}")
             else:
-                vf_filters.append("scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2")
+                vf_filters.append(
+                    f"scale={out_w}:{out_h}:force_original_aspect_ratio=decrease,pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2"
+                )
 
             if spec.burn_captions and ass_out is not None:
                 escaped_ass = str(ass_out.resolve()).replace("\\", "/").replace(":", "\\:")
@@ -241,6 +269,7 @@ class FFmpegVideoProcessor(VideoProcessor):
             ass_path=str(ass_out) if ass_out else None,
             aspect_ratio=spec.aspect_ratio,
             encode_mode=EncodeMode.STREAM_COPY if use_stream_copy else EncodeMode.REENCODE,
+            export_quality=export_quality,
             duration_sec=round(duration, 3),
             file_size_bytes=video_out.stat().st_size,
         )

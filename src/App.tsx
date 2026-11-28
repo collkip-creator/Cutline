@@ -5,8 +5,10 @@ import {
   Cpu,
   FileText,
   FolderGit2,
+  KeyRound,
   Link2,
   Loader2,
+  Lock,
   Menu,
   Mic,
   Music,
@@ -28,6 +30,7 @@ import { ClipPlayerAndTimeline } from './components/ClipPlayerAndTimeline';
 import { DesktopAuthBridgeScreen } from './components/DesktopAuthBridgeScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HardwareTradeoffsView } from './components/HardwareTradeoffsView';
+import { LicensingView } from './components/LicensingView';
 import { PublishQueueView } from './components/PublishQueueView';
 import { SharePublishModal } from './components/SharePublishModal';
 import {
@@ -43,14 +46,17 @@ import {
   type IngestProgressEvent,
   type SidecarDiagnostics,
 } from './lib/api';
+import { fetchMachineLicenseStatus, readCachedLicenseStatus } from './lib/licensing';
 import { downloadUrlViaBlob } from './lib/localExports';
 import type {
   AspectRatio,
   ClipCandidate,
   ClipSentiment,
   EncodeMode,
+  ExportQuality,
   ExportResult,
   ProjectRecord,
+  PublicLicenseStatusResponse,
   PublishChannelConfig,
   PublishJob,
   PublishPlatform,
@@ -72,7 +78,7 @@ const VIDEO_CATEGORY_LABELS: Record<VideoCategory, string> = {
   general: 'General',
 };
 
-type WorkspaceTab = 'studio' | 'transcribe' | 'queue' | 'architecture' | 'hardware';
+type WorkspaceTab = 'studio' | 'transcribe' | 'queue' | 'licensing' | 'architecture' | 'hardware';
 
 const HASHTAG_STOPWORDS = new Set([
   'about', 'after', 'again', 'against', 'almost', 'alone', 'along', 'already',
@@ -320,6 +326,7 @@ export default function App() {
   // Render options
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('9:16');
   const [encodeMode, setEncodeMode] = useState<EncodeMode>('reencode');
+  const [exportQuality, setExportQuality] = useState<ExportQuality>('1080p');
   const [includeSrt, setIncludeSrt] = useState(true);
   const [burnCaptions, setBurnCaptions] = useState(true);
   const [lastExport, setLastExport] = useState<ExportResult | null>(null);
@@ -336,7 +343,12 @@ export default function App() {
   const [isExtracting, setIsExtracting] = useState(false);
   const [isGeneratingViralClips, setIsGeneratingViralClips] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
-  const [notice, setNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{
+    kind: 'info' | 'error';
+    text: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
 
   // Transcript drawer
   const [showTranscriptDrawer, setShowTranscriptDrawer] = useState(false);
@@ -347,6 +359,12 @@ export default function App() {
   const [queueJobs, setQueueJobs] = useState<PublishJob[]>([]);
   const [queueChannels, setQueueChannels] = useState<PublishChannelConfig[]>([]);
   const [queueModalClip, setQueueModalClip] = useState<ClipCandidate | null>(null);
+
+  // Machine-tracked licensing state
+  const [licenseStatus, setLicenseStatus] = useState<PublicLicenseStatusResponse | null>(() =>
+    readCachedLicenseStatus()
+  );
+  const [isLoadingLicense, setIsLoadingLicense] = useState(true);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -451,8 +469,54 @@ export default function App() {
     };
   };
 
+  const refreshLicenseStatus = async () => {
+    setIsLoadingLicense(true);
+    try {
+      const { status } = await fetchMachineLicenseStatus();
+      setLicenseStatus(status);
+    } catch {
+      // Keep cached status if offline
+    } finally {
+      setIsLoadingLicense(false);
+    }
+  };
+
+  const entitlements = licenseStatus?.entitlements;
+  const isExpiredFreeTier =
+    entitlements?.tier === 'expired_free' ||
+    licenseStatus?.machine.status === 'expired' ||
+    licenseStatus?.machine.status === 'invalidated_key';
+  const isPendingActivation =
+    !isExpiredFreeTier &&
+    licenseStatus !== null &&
+    !licenseStatus.licensed &&
+    licenseStatus.machine.status !== 'revoked';
+  const canImportMedia = entitlements
+    ? entitlements.canImport
+    : licenseStatus
+      ? licenseStatus.licensed
+      : true;
+  const is360pOnlyMode = isExpiredFreeTier;
+  const canUseStreamCopy = entitlements
+    ? entitlements.allowStreamCopy
+    : licenseStatus
+      ? licenseStatus.licensed
+      : true;
+
+  const prev360pModeRef = useRef(false);
+  useEffect(() => {
+    if (is360pOnlyMode && !prev360pModeRef.current) {
+      setExportQuality('360p');
+      setEncodeMode('reencode');
+    } else if (!is360pOnlyMode && prev360pModeRef.current && licenseStatus?.licensed) {
+      setExportQuality('1080p');
+    }
+    prev360pModeRef.current = is360pOnlyMode;
+  }, [is360pOnlyMode, licenseStatus?.licensed]);
+
   useEffect(() => {
     bootWorkspace();
+    void refreshLicenseStatus();
   }, []);
 
   const handleRestartSidecar = async () => {
@@ -541,7 +605,23 @@ export default function App() {
     }
   };
 
+  const promptUpgrade = (message: string) => {
+    setNotice({
+      kind: 'error',
+      text: message,
+      actionLabel: 'Upgrade License',
+      onAction: () => setActiveTab('licensing'),
+    });
+  };
+
   const handleFileUpload = async (file: File) => {
+    if (!canImportMedia) {
+      promptUpgrade(
+        licenseStatus?.entitlements?.upgradeMessage ||
+          'Importing new videos is disabled while your license key is expired. Upgrade via Card or M-Pesa (360p clipping on existing videos remains available).'
+      );
+      return;
+    }
     const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
     setIsUploading(true);
     setIngestProgress({
@@ -584,6 +664,13 @@ export default function App() {
   const handleUrlIngest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!streamUrl.trim()) return;
+    if (!canImportMedia) {
+      promptUpgrade(
+        licenseStatus?.entitlements?.upgradeMessage ||
+          'Importing YouTube or streaming URLs is disabled while your license key is expired. Upgrade via Card or M-Pesa (360p clipping on existing videos remains available).'
+      );
+      return;
+    }
     setIsFetchingUrl(true);
     setIngestProgress({
       type: 'progress',
@@ -659,6 +746,12 @@ export default function App() {
 
   const handleImportSrt = async () => {
     if (!activeProject || !srtImportText.trim()) return;
+    if (!canImportMedia) {
+      promptUpgrade(
+        'Importing custom .srt transcripts is disabled while your license key is expired. Upgrade your license to unlock imports.'
+      );
+      return;
+    }
     try {
       const res = await apiFetch(
         `/api/projects/${encodeURIComponent(activeProject.video_hash)}/transcript`,
@@ -740,8 +833,21 @@ export default function App() {
     }
   };
 
+  const ensureMachineLicensedOrPrompt = (): boolean => {
+    if (licenseStatus && !licenseStatus.licensed) {
+      setNotice({
+        kind: 'error',
+        text: `${licenseStatus.reason} Open "License & Machines" to enter a license key or pay via Paystack.`,
+      });
+      setActiveTab('licensing');
+      return false;
+    }
+    return true;
+  };
+
   const handleGenerateAiViralClips = async (retranscribe = false) => {
     if (!activeProject) return;
+    if (!ensureMachineLicensedOrPrompt()) return;
     setIsGeneratingViralClips(true);
     setNotice({
       kind: 'info',
@@ -986,6 +1092,17 @@ export default function App() {
 
   const handleExportActiveClip = async () => {
     if (!activeProject || !activeClip) return;
+    if (licenseStatus?.machine.status === 'revoked' || isPendingActivation) {
+      ensureMachineLicensedOrPrompt();
+      return;
+    }
+    if (is360pOnlyMode && (encodeMode === 'stream_copy' || exportQuality !== '360p')) {
+      promptUpgrade(
+        'Your license key has expired. Exporting above 360p (720p / 1080p HD or Stream Copy) requires an active license. Switch quality to 360p or upgrade.'
+      );
+      return;
+    }
+    const effectiveExportQuality: ExportQuality = is360pOnlyMode ? '360p' : exportQuality;
     setIsExporting(true);
     setNotice(null);
     try {
@@ -993,7 +1110,8 @@ export default function App() {
         project: activeProject,
         clip: activeClip,
         aspectRatio,
-        encodeMode,
+        encodeMode: is360pOnlyMode ? 'reencode' : encodeMode,
+        exportQuality: effectiveExportQuality,
         includeSrt,
         burnCaptions,
         onProjectRecovered: (recovered) => {
@@ -1004,7 +1122,7 @@ export default function App() {
       setLastExport(data);
       setNotice({
         kind: 'info',
-        text: `Exported ${activeClip.id} (${data.aspect_ratio}, ${(data.file_size_bytes / 1024).toFixed(0)} KB).`,
+        text: `Exported ${activeClip.id} (${data.aspect_ratio} · ${data.export_quality || effectiveExportQuality}, ${(data.file_size_bytes / 1024).toFixed(0)} KB).`,
       });
     } catch (err: any) {
       setNotice({ kind: 'error', text: err.message });
@@ -1018,6 +1136,12 @@ export default function App() {
   };
 
   const handleSaveVoiceTranscriptToProject = async (payload: SaveTranscriptPayload | string) => {
+    if (!canImportMedia) {
+      promptUpgrade(
+        'Importing or replacing project transcripts is disabled while your license key is expired. Upgrade your license to unlock imports.'
+      );
+      return;
+    }
     const normalizedPayload: SaveTranscriptPayload =
       typeof payload === 'string' ? { text: payload } : payload;
     const rawText = normalizedPayload.text || '';
@@ -1210,6 +1334,7 @@ export default function App() {
     { id: 'studio', label: 'Clip Studio', icon: <Scissors className="w-4 h-4" /> },
     { id: 'transcribe', label: 'Transcribe Audio', icon: <Mic className="w-4 h-4" /> },
     { id: 'queue', label: 'Social & Queue', icon: <CalendarClock className="w-4 h-4" /> },
+    { id: 'licensing', label: 'License & Machines', icon: <KeyRound className="w-4 h-4" /> },
     { id: 'architecture', label: 'Architecture & Code', icon: <FolderGit2 className="w-4 h-4" /> },
     { id: 'hardware', label: 'Mobile & Hardware', icon: <Cpu className="w-4 h-4" /> },
   ];
@@ -1218,6 +1343,7 @@ export default function App() {
     studio: 'Clip Studio',
     transcribe: 'Transcribe Audio',
     queue: 'Social Share & Publish Queue',
+    licensing: 'Licensing & Machine Registry',
     architecture: 'Architecture & Code',
     hardware: 'Mobile & Hardware Trade-offs',
   };
@@ -1269,6 +1395,15 @@ export default function App() {
                 {item.id === 'queue' && queueJobs.length > 0 && (
                   <span className="font-mono tabular-nums text-[11px] text-slate-400">
                     {queueJobs.length}
+                  </span>
+                )}
+                {item.id === 'licensing' && licenseStatus && (
+                  <span
+                    className={`font-mono tabular-nums text-[11px] ${
+                      licenseStatus.licensed ? 'text-emerald-400' : 'text-amber-400'
+                    }`}
+                  >
+                    {licenseStatus.summary.totalMachines}
                   </span>
                 )}
               </button>
@@ -1444,6 +1579,33 @@ export default function App() {
             </div>
           )}
 
+          {licenseStatus && !licenseStatus.licensed && activeTab !== 'licensing' && (
+            <div className="px-4 py-3 rounded-md border bg-amber-950/35 border-amber-500/40 text-amber-100 text-xs flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <span className="font-semibold">
+                  {licenseStatus.machine.status === 'expired'
+                    ? 'License Expired — 360p Clipping Only (Imports Disabled): '
+                    : licenseStatus.config.freeLaunchKeyInvalidated
+                      ? 'Free Launch Ended — 360p Clipping Only (Imports Disabled): '
+                      : 'Machine Activation Required: '}
+                </span>
+                <span className="text-amber-200/90">
+                  {licenseStatus.entitlements?.upgradeMessage || licenseStatus.reason}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('licensing')}
+                className="px-3 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white rounded shrink-0"
+              >
+                {licenseStatus.machine.status === 'expired' ||
+                licenseStatus.config.freeLaunchKeyInvalidated
+                  ? 'Upgrade Pass (Card / M-Pesa)'
+                  : 'Enter Launch Key'}
+              </button>
+            </div>
+          )}
+
           {notice && (
             <div
               className={`px-4 py-2.5 rounded-md border text-xs flex items-center justify-between gap-4 ${
@@ -1453,13 +1615,24 @@ export default function App() {
               }`}
             >
               <span>{notice.text}</span>
-              <button
-                type="button"
-                onClick={() => setNotice(null)}
-                className="text-slate-400 hover:text-white shrink-0"
-              >
-                Dismiss
-              </button>
+              <div className="flex items-center gap-3 shrink-0">
+                {notice.actionLabel && notice.onAction && (
+                  <button
+                    type="button"
+                    onClick={notice.onAction}
+                    className="px-2.5 py-1 text-[11px] font-semibold bg-amber-600 hover:bg-amber-500 text-white rounded"
+                  >
+                    {notice.actionLabel}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setNotice(null)}
+                  className="text-slate-400 hover:text-white shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
           )}
 
@@ -1467,6 +1640,21 @@ export default function App() {
             <div className="space-y-5">
               {/* Media Ingest & Highlight Prompt Bar */}
               <div className="bg-[#111724] border border-slate-800/90 rounded-lg p-4 space-y-3">
+                {!canImportMedia && (
+                  <div className="bg-amber-950/30 border border-amber-500/35 rounded px-3 py-2 text-[11px] text-amber-100 flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      Imports locked ({isExpiredFreeTier ? 'License Expired' : 'Activation Required'}). Clip existing/sample videos at 360p or upgrade to import new videos &amp; unlock 720p/1080p HD.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('licensing')}
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-amber-600 hover:bg-amber-500 text-white rounded shrink-0"
+                    >
+                      Upgrade License
+                    </button>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
                   <div className="lg:col-span-5 flex flex-wrap items-center gap-2">
                     <input
@@ -1485,11 +1673,32 @@ export default function App() {
                     <button
                       type="button"
                       disabled={isUploading}
-                      onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-100 border border-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
+                      onClick={() => {
+                        if (!canImportMedia) {
+                          promptUpgrade(
+                            licenseStatus?.entitlements?.upgradeMessage ||
+                              'Importing local videos is disabled while your license key is expired. Upgrade via Card or M-Pesa.'
+                          );
+                          return;
+                        }
+                        fileInputRef.current?.click();
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium disabled:opacity-50 border rounded transition-colors whitespace-nowrap shrink-0 ${
+                        canImportMedia
+                          ? 'bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-700'
+                          : 'bg-[#0B0F17] hover:border-amber-500/60 text-slate-400 border-slate-800'
+                      }`}
                     >
-                      <Upload className="w-3.5 h-3.5" />
-                      {isUploading ? 'Uploading...' : 'Pick Local Video'}
+                      {canImportMedia ? (
+                        <Upload className="w-3.5 h-3.5" />
+                      ) : (
+                        <Lock className="w-3.5 h-3.5 text-amber-400" />
+                      )}
+                      {isUploading
+                        ? 'Uploading...'
+                        : canImportMedia
+                          ? 'Pick Local Video'
+                          : 'Pick Video (Locked)'}
                     </button>
                     <button
                       type="button"
@@ -1509,7 +1718,11 @@ export default function App() {
                         type="url"
                         value={streamUrl}
                         onChange={(e) => setStreamUrl(e.target.value)}
-                        placeholder="YouTube / streaming URL (-N 8 fast parallel ingest)..."
+                        placeholder={
+                          canImportMedia
+                            ? 'YouTube / streaming URL (-N 8 fast parallel ingest)...'
+                            : 'URL import locked while license is expired (upgrade to unlock)...'
+                        }
                         className="w-full bg-[#0B0F17] border border-slate-800 focus:border-blue-500 rounded pl-8 pr-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 outline-none"
                       />
                     </div>
@@ -1525,10 +1738,18 @@ export default function App() {
                     <button
                       type="submit"
                       disabled={isFetchingUrl || !streamUrl.trim()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-100 border border-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium disabled:opacity-40 border rounded transition-colors whitespace-nowrap shrink-0 ${
+                        canImportMedia
+                          ? 'bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-700'
+                          : 'bg-[#0B0F17] hover:border-amber-500/60 text-amber-200 border-slate-800'
+                      }`}
                     >
-                      {isFetchingUrl && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                      {isFetchingUrl ? 'Fetching...' : 'Fetch URL'}
+                      {isFetchingUrl ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : !canImportMedia ? (
+                        <Lock className="w-3.5 h-3.5 text-amber-400" />
+                      ) : null}
+                      {isFetchingUrl ? 'Fetching...' : canImportMedia ? 'Fetch URL' : 'Fetch (Locked)'}
                     </button>
                   </form>
                 </div>
@@ -1802,6 +2023,12 @@ export default function App() {
                     onAspectRatioChange={setAspectRatio}
                     encodeMode={encodeMode}
                     onEncodeModeChange={setEncodeMode}
+                    exportQuality={exportQuality}
+                    onExportQualityChange={setExportQuality}
+                    is360pOnlyMode={is360pOnlyMode}
+                    canUseStreamCopy={canUseStreamCopy}
+                    upgradeReason={licenseStatus?.entitlements?.upgradeMessage || null}
+                    onOpenLicensing={() => setActiveTab('licensing')}
                     includeSrt={includeSrt}
                     onIncludeSrtChange={setIncludeSrt}
                     burnCaptions={burnCaptions}
@@ -1849,6 +2076,13 @@ export default function App() {
           {activeTab === 'transcribe' && (
             <AudioTranscribeView
               activeProject={activeProject}
+              canImport={canImportMedia}
+              onRequireUpgrade={(reason) =>
+                promptUpgrade(
+                  reason ||
+                    'Importing audio or replacing transcripts requires an active license.'
+                )
+              }
               onUseAsHighlightPrompt={(text) => {
                 setPrompt(text);
                 setActiveTab('studio');
@@ -1916,6 +2150,16 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'licensing' && (
+            <LicensingView
+              licenseStatus={licenseStatus}
+              isLoadingStatus={isLoadingLicense}
+              onRefreshStatus={refreshLicenseStatus}
+              onStatusUpdated={(next) => setLicenseStatus(next)}
+              onReturnToStudio={() => setActiveTab('studio')}
+            />
+          )}
+
           {activeTab === 'architecture' && <ArchitectureView />}
 
           {activeTab === 'hardware' && <HardwareTradeoffsView />}
@@ -1928,7 +2172,8 @@ export default function App() {
           clip={queueModalClip}
           project={activeProject}
           aspectRatio={aspectRatio}
-          encodeMode={encodeMode}
+          encodeMode={is360pOnlyMode ? 'reencode' : encodeMode}
+          exportQuality={is360pOnlyMode ? '360p' : exportQuality}
           burnCaptions={burnCaptions}
           lastExport={lastExport}
           channels={queueChannels}

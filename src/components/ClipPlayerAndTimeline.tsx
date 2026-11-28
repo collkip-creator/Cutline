@@ -9,6 +9,7 @@ import {
   Film,
   Focus,
   HardDrive,
+  Lock,
   Pause,
   Play,
   RotateCcw,
@@ -25,6 +26,7 @@ import type {
   AspectRatio,
   ClipCandidate,
   EncodeMode,
+  ExportQuality,
   ExportResult,
   FocusConfig,
   FocusMode,
@@ -56,6 +58,12 @@ interface ClipPlayerAndTimelineProps {
   onAspectRatioChange: (ratio: AspectRatio) => void;
   encodeMode: EncodeMode;
   onEncodeModeChange: (mode: EncodeMode) => void;
+  exportQuality: ExportQuality;
+  onExportQualityChange: (quality: ExportQuality) => void;
+  is360pOnlyMode?: boolean;
+  canUseStreamCopy?: boolean;
+  upgradeReason?: string | null;
+  onOpenLicensing?: () => void;
   includeSrt: boolean;
   onIncludeSrtChange: (val: boolean) => void;
   burnCaptions: boolean;
@@ -86,6 +94,12 @@ export const ClipPlayerAndTimeline: React.FC<ClipPlayerAndTimelineProps> = ({
   onAspectRatioChange,
   encodeMode,
   onEncodeModeChange,
+  exportQuality,
+  onExportQualityChange,
+  is360pOnlyMode = false,
+  canUseStreamCopy = true,
+  upgradeReason = null,
+  onOpenLicensing,
   includeSrt,
   onIncludeSrtChange,
   burnCaptions,
@@ -106,6 +120,7 @@ export const ClipPlayerAndTimeline: React.FC<ClipPlayerAndTimelineProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const [markInSec, setMarkInSec] = useState<number | null>(null);
   const [rightPanelTab, setRightPanelTab] = useState<'export' | 'subtitles'>('export');
+  const [qualityUpgradePrompt, setQualityUpgradePrompt] = useState<string | null>(null);
   const [isTrackingFocus, setIsTrackingFocus] = useState(false);
   const [focusError, setFocusError] = useState<string | null>(null);
   const autoFocusedKeysRef = useRef<Set<string>>(new Set());
@@ -890,13 +905,104 @@ export const ClipPlayerAndTimeline: React.FC<ClipPlayerAndTimelineProps> = ({
               )
             ) : (
               <>
+            {/* Export Quality Selector */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="block text-xs font-medium text-slate-300">Export Resolution</span>
+                {is360pOnlyMode ? (
+                  <span className="text-[11px] font-medium text-amber-300">
+                    360p Free Fallback · Upgrade for HD
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-medium text-emerald-300">
+                    All Premium Qualities Unlocked
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    {
+                      id: '360p',
+                      label: '360p SD',
+                      dim: aspectRatio === '9:16' ? '360×640' : '640×360',
+                    },
+                    {
+                      id: '720p',
+                      label: '720p HD',
+                      dim: aspectRatio === '9:16' ? '720×1280' : '1280×720',
+                    },
+                    {
+                      id: '1080p',
+                      label: '1080p FHD',
+                      dim: aspectRatio === '9:16' ? '1080×1920' : '1920×1080',
+                    },
+                  ] as const
+                ).map((q) => {
+                  const locked = is360pOnlyMode && q.id !== '360p';
+                  const selected = exportQuality === q.id && !locked;
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => {
+                        if (locked) {
+                          setQualityUpgradePrompt(
+                            upgradeReason ||
+                              `Your license key has expired. You need to upgrade to export in ${q.label} (360p clipping remains unlocked).`
+                          );
+                          return;
+                        }
+                        setQualityUpgradePrompt(null);
+                        onExportQualityChange(q.id);
+                      }}
+                      className={`px-2.5 py-2 text-left rounded border transition-colors ${
+                        selected
+                          ? 'bg-blue-600/15 border-blue-500/70 text-slate-100'
+                          : locked
+                            ? 'bg-[#0B0F17] border-slate-800/80 text-slate-400 hover:border-amber-500/50 hover:text-amber-200'
+                            : 'bg-[#0B0F17] border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 text-xs font-semibold">
+                        <span>{q.label}</span>
+                        {locked && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-400 mt-0.5">{q.dim}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(qualityUpgradePrompt || (is360pOnlyMode && encodeMode === 'stream_copy')) && (
+                <div className="bg-amber-950/35 border border-amber-500/40 rounded px-3 py-2 text-[11px] text-amber-100 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {qualityUpgradePrompt ||
+                      'Your license key has expired. Upgrade your license to export above 360p (720p/1080p HD or Stream Copy).'}
+                  </span>
+                  {onOpenLicensing && (
+                    <button
+                      type="button"
+                      onClick={onOpenLicensing}
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-amber-600 hover:bg-amber-500 text-white rounded shrink-0"
+                    >
+                      Upgrade License
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Encode Mode */}
             <div className="space-y-1.5">
               <span className="block text-xs font-medium text-slate-300">Encoding Pipeline</span>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => onEncodeModeChange('reencode')}
+                  onClick={() => {
+                    setQualityUpgradePrompt(null);
+                    onEncodeModeChange('reencode');
+                  }}
                   className={`px-3 py-2 text-left rounded border transition-colors ${
                     encodeMode === 'reencode'
                       ? 'bg-blue-600/15 border-blue-500/70 text-slate-100'
@@ -911,6 +1017,13 @@ export const ClipPlayerAndTimeline: React.FC<ClipPlayerAndTimelineProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    if (is360pOnlyMode || !canUseStreamCopy) {
+                      setQualityUpgradePrompt(
+                        'Your license key has expired. Stream Copy (-c copy) exports original HD quality — upgrade to unlock, or render at 360p.'
+                      );
+                      return;
+                    }
+                    setQualityUpgradePrompt(null);
                     onEncodeModeChange('stream_copy');
                     onAspectRatioChange('16:9');
                     onBurnCaptionsChange(false);
@@ -918,10 +1031,17 @@ export const ClipPlayerAndTimeline: React.FC<ClipPlayerAndTimelineProps> = ({
                   className={`px-3 py-2 text-left rounded border transition-colors ${
                     encodeMode === 'stream_copy'
                       ? 'bg-blue-600/15 border-blue-500/70 text-slate-100'
-                      : 'bg-[#0B0F17] border-slate-800 text-slate-400 hover:text-slate-200'
+                      : is360pOnlyMode || !canUseStreamCopy
+                        ? 'bg-[#0B0F17] border-slate-800/80 text-slate-400 hover:border-amber-500/50 hover:text-amber-200'
+                        : 'bg-[#0B0F17] border-slate-800 text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  <div className="text-xs font-semibold">Stream Copy (-c copy)</div>
+                  <div className="flex items-center justify-between gap-1 text-xs font-semibold">
+                    <span>Stream Copy (-c copy)</span>
+                    {(is360pOnlyMode || !canUseStreamCopy) && (
+                      <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                    )}
+                  </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
                     Instant lossless 16:9 keyframe cut
                   </div>
@@ -1224,7 +1344,8 @@ export const ClipPlayerAndTimeline: React.FC<ClipPlayerAndTimelineProps> = ({
                       </span>
                     </div>
                     <span className="font-mono tabular-nums text-slate-400 shrink-0">
-                      {lastExport.aspect_ratio} · {(lastExport.file_size_bytes / 1024).toFixed(0)} KB
+                      {lastExport.aspect_ratio} · {lastExport.export_quality || exportQuality} ·{' '}
+                      {(lastExport.file_size_bytes / 1024).toFixed(0)} KB
                     </span>
                   </div>
 

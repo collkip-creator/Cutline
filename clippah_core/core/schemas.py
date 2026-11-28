@@ -136,6 +136,12 @@ class EncodeMode(str, Enum):
     REENCODE = "reencode"
 
 
+class ExportQuality(str, Enum):
+    Q_360P = "360p"
+    Q_720P = "720p"
+    Q_1080P = "1080p"
+
+
 class PublishPlatform(str, Enum):
     YOUTUBE_SHORTS = "youtube_shorts"
     TIKTOK = "tiktok"
@@ -389,6 +395,7 @@ class ExportSpec(BaseModel):
     clip: ClipCandidate
     aspect_ratio: AspectRatio = AspectRatio.VERTICAL_9_16
     encode_mode: EncodeMode = EncodeMode.REENCODE
+    export_quality: ExportQuality = ExportQuality.Q_1080P
     include_srt: bool = True
     burn_captions: bool = True
     caption_font_size: int = 44
@@ -404,6 +411,7 @@ class ExportResult(BaseModel):
     ass_path: Optional[str] = None
     aspect_ratio: AspectRatio
     encode_mode: EncodeMode
+    export_quality: ExportQuality = ExportQuality.Q_1080P
     duration_sec: float
     file_size_bytes: int
 

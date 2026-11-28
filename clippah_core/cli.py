@@ -27,6 +27,7 @@ from .core.schemas import (
     AspectRatio,
     ClipCandidate,
     EncodeMode,
+    ExportQuality,
     ExportSpec,
     FocusConfig,
     PublishPlatform,
@@ -158,6 +159,7 @@ def main() -> None:
         )
         aspect = AspectRatio(payload.get("aspect_ratio", "9:16"))
         encode_mode = EncodeMode(payload.get("encode_mode", "reencode"))
+        export_quality = ExportQuality(payload.get("export_quality", "1080p"))
         include_srt = bool(payload.get("include_srt", True))
         burn_captions = bool(payload.get("burn_captions", True))
         if subtitle_config is not None and not subtitle_config.enabled:
@@ -167,6 +169,7 @@ def main() -> None:
             clip=clip,
             aspect_ratio=aspect,
             encode_mode=encode_mode,
+            export_quality=export_quality,
             include_srt=include_srt,
             burn_captions=burn_captions,
             subtitle_config=subtitle_config,
